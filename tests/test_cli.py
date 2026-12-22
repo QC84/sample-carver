@@ -123,3 +123,11 @@ def test_a_folder_that_cannot_be_used_is_refused(make_file, shown, tmp_path, mon
     assert cli.main(["-y", str(file), "--dir", str(tmp_path)]) == 1
     assert "isn't allowed to write" in capsys.readouterr().err
     assert not shown
+
+
+def test_only_the_portal_warning_is_hidden():
+    # Found on KDE: "Failed to register with host portal ... App info not found".
+    from PySide6.QtCore import QLoggingCategory, QtMsgType
+    cli.hide_portal_warning()
+    assert not QLoggingCategory("qt.qpa.services").isEnabled(QtMsgType.QtWarningMsg)
+    assert QLoggingCategory("qt.qpa.xcb").isEnabled(QtMsgType.QtWarningMsg)

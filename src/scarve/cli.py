@@ -101,10 +101,21 @@ def main(argv: list[str] | None = None) -> int:
     return show(recording, folder)
 
 
+def hide_portal_warning() -> None:
+    """Qt introduces scarve to the desktop as "scarve", and the desktop answers
+    that it knows no such app, because we don't install a menu entry. That only
+    matters for services we don't use, such as taking screenshots, but Qt prints
+    a long warning. Its other warnings are still shown.
+    """
+    from PySide6.QtCore import QLoggingCategory
+    QLoggingCategory.setFilterRules("qt.qpa.services.warning=false")
+
+
 def show(recording, folder: Path) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .window import Window
+    hide_portal_warning()
     # Ctrl+C in the terminal: let the system end scarve at once. Python's own
     # handling would wait until Qt gives it a turn.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
