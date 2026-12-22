@@ -26,8 +26,8 @@ make check                          # ruff + pytest, in .venv; no screen needed
 
 `cli.py` checks the file and opens the window. `recording.py` reads the file,
 `selection.py` holds the markers and the zoom, `window.py` draws and handles the
-keys, `usage.py` measures CPU and RAM. How the keys feel is set by the constants at the top of
-`window.py`.
+keys, `usage.py` measures CPU and RAM. How the keys feel is set by the constants
+at the top of `window.py`.
 
 ## Direction
 

@@ -5,7 +5,10 @@ All positions are in frames (see recording.py). End is the first frame that is
 """
 
 MIN_SPAN = 64           # the deepest zoom shows this many frames
-MARGIN = 0.1            # a moving marker keeps this share of the view around it
+# Where the selected marker may be on screen while it moves or while zooming,
+# from 0 (left edge) to 1 (right edge). What matters is the sound after Start
+# and before End, so that side gets at least two thirds of the window.
+ALLOWED = {"start": (0.1, 1 / 3), "end": (2 / 3, 0.9)}
 
 
 class Selection:
@@ -56,20 +59,31 @@ class View:
 
     def zoom(self, factor: float, around: int) -> None:
         """Show `factor` times less, keeping `around` at the same place on screen."""
-        share = (around - self.left) / self.span
+        share = self.share(around)
         smallest = min(MIN_SPAN, self.length)
         self.span = max(float(smallest), min(float(self.length), self.span / factor))
         self._place(around - share * self.span)
 
-    def follow(self, position: int) -> None:
-        """Scroll just enough to keep a moving marker away from the edges."""
-        margin = MARGIN * self.span
-        if position < self.left + margin:
-            self._place(position - margin)
-        elif position > self.left + self.span - margin:
-            self._place(position + margin - self.span)
+    def share(self, position: int) -> float:
+        """Where a position is on screen: 0 is the left edge, 1 the right one."""
+        return (position - self.left) / self.span
 
-    def show(self, position: int) -> None:
-        """If a marker is out of sight, put it in the middle."""
-        if not self.left <= position <= self.left + self.span:
-            self._place(position - self.span / 2)
+    def misplaced(self, position: int, marker: str) -> float:
+        """How far outside its ALLOWED zone a marker is, as a share of the window."""
+        low, high = ALLOWED[marker]
+        return max(0.0, low - self.share(position), self.share(position) - high)
+
+    def follow(self, position: int, marker: str, slack: float = 0.0) -> None:
+        """Scroll just enough to have the marker in its zone, widened by `slack`.
+
+        Near the ends of the recording the view can't scroll any further, so
+        the marker goes on towards the edge of the window.
+        """
+        low, high = ALLOWED[marker]
+        share = max(low - slack, min(high + slack, self.share(position)))
+        self._place(position - share * self.span)
+
+    def show(self, position: int, marker: str) -> None:
+        """Go to a marker that is out of sight. Do nothing if it is visible."""
+        if not 0 <= self.share(position) <= 1:
+            self.follow(position, marker)
