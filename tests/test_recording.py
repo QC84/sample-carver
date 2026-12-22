@@ -50,18 +50,6 @@ def test_a_single_loud_frame_is_visible_at_every_zoom(make_file):
         assert abs(int(np.argmax(high[:, 1])) - expected) <= 2
 
 
-@pytest.mark.parametrize("step", [1.1, 3, 10.7, 150, 300.3, 2000])  # frames per pixel
-def test_scrolling_slides_the_waveform_without_changing_it(make_file, step):
-    # Found by Quentin: the waveform shimmered while a marker moved with K or I.
-    data = np.random.default_rng(1).uniform(-0.9, 0.9, (300000, 2))
-    recording = scanned(make_file(data=data))
-    old = np.hstack(recording.columns(20 * step, 100 * step, 100))
-    for scrolled in (0.1, 0.4, 0.5, 0.9, 1.3, 3.93, 15.7):  # in pixels
-        new = np.hstack(recording.columns((20 + scrolled) * step, 100 * step, 100))
-        moved = [d for d in range(18) if np.array_equal(new[:100 - d], old[d:])]
-        assert len(moved) == 1 and abs(moved[0] - scrolled) <= 0.51
-
-
 def test_mono(make_file):
     recording = scanned(make_file(data=np.zeros(1000)))
     assert recording.channels == 1

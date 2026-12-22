@@ -111,19 +111,15 @@ class Recording:
 
         Both arrays have one row per slice and one column per channel.
         """
-        step = span / count  # frames per slice, so per pixel
-        if step < 1:
+        if span / count < 1:
             return self._columns_between_frames(start, span, count)
-        # Always cut the sound at multiples of `step`, at most half a pixel away
-        # from `start`. Cutting at `start` itself would put a loud frame now in
-        # one slice, now in the next: the waveform would shimmer while scrolling.
-        edges = (round(start / step) + np.arange(count + 1)) * step
-        if step >= 2 * BLOCK:
+        edges = start + np.arange(count + 1) * (span / count)
+        if span / count >= 2 * BLOCK:
             low, high, edges = self._low, self._high, edges / BLOCK
             offset = 0
         else:
-            offset = int(edges[0])
-            low = high = self.samples(offset, int(np.ceil(edges[-1])) + 1)
+            offset = int(start)
+            low = high = self.samples(offset, int(np.ceil(start + span)) + 1)
         index = np.clip(edges.astype(np.int64) - offset, 0, len(low) - 1)
         stop = max(index[-1], index[-2] + 1)
         # reduceat(data, [a, b, c]) gives the minimum of data[a:b], data[b:c], data[c:]
