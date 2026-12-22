@@ -5,9 +5,9 @@
     library/lofi/dusty-break.flac      another one
 
 A link takes no space: opening it opens the sample. The tags are also written
-inside each sample, and that is what counts: the links are made again from them
-if they are missing. TITLE is the name, GENRE the tags ("drums; lofi"), COMMENT
-where the sample comes from.
+inside each sample, and that is what counts: when scarve starts, missing links
+are made again from them, and links that don't match them are removed. TITLE is
+the name, GENRE the tags ("drums; lofi"), COMMENT where the sample comes from.
 """
 
 import os
@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import threading
+import traceback
 from collections import Counter
 from pathlib import Path
 
@@ -38,7 +39,13 @@ def clock(seconds: float) -> str:
 
 def default_name(recording: Path, seconds: float) -> str:
     """The recording and the position, e.g. "scatch-20261222-000330-1m13s"."""
-    return f"{recording.stem}-{int(seconds) // 60}m{int(seconds) % 60:02}s"
+    return f"{readable(recording.stem)}-{int(seconds) // 60}m{int(seconds) % 60:02}s"
+
+
+def readable(file_name: str) -> str:
+    """Some old file names hold letters that can't be decoded, nor written in a
+    sample. They become "?"."""
+    return file_name.encode(errors="replace").decode()
 
 
 def clean_tag(text: str) -> str:
@@ -66,21 +73,36 @@ def safe_name(text: str) -> str:
 
 
 def link(library: Path, sample: str, tags: list[str]) -> None:
-    """Put a link to all/`sample` in the folder of each tag. Safe to do again.
+    """Have a link to all/`sample` in the folder of each tag, and in no other.
 
-    OSError if it isn't possible: a USB stick formatted for Windows has no links.
+    A link may be left from a deleted sample that had the same name. Real files
+    are never removed. Safe to do again. OSError if it isn't possible: a USB
+    stick formatted for Windows has no links.
     """
-    for tag in tags:
-        name = safe_name(tag)
-        if not name or name == ALL:  # a tag called "all": they are all there already
-            continue
+    # A tag called "all" needs no link: they are all there already.
+    wanted = list(dict.fromkeys(name for tag in tags if (name := safe_name(tag)) not in ("", ALL)))
+    target = Path("..", ALL, sample)  # relative, so that the library can be moved
+    for folder in library.iterdir():
+        old = folder / sample
+        if (folder.name not in wanted and not folder.is_symlink()
+                and old.is_symlink() and old.readlink() == target):
+            remove_link(old)
+    for name in wanted:
         folder = library / name
         folder.mkdir(exist_ok=True)
         try:
-            # Relative ("../all/x.flac"), so that the library can be moved.
-            (folder / sample).symlink_to(Path("..", ALL, sample))
+            (folder / sample).symlink_to(target)
         except FileExistsError:  # already linked, or a file of theirs: leave it
             pass
+
+
+def remove_link(path: Path) -> None:
+    """And its folder, if nothing else is in it."""
+    path.unlink(missing_ok=True)
+    try:
+        path.parent.rmdir()  # only works if it is empty now
+    except OSError:
+        pass
 
 
 def remove_dead_links(library: Path) -> None:
@@ -91,11 +113,7 @@ def remove_dead_links(library: Path) -> None:
     for path in library.glob("*/*.flac"):
         if (path.is_symlink() and not path.exists()
                 and path.readlink().parent == Path("..", ALL)):
-            path.unlink(missing_ok=True)
-            try:
-                path.parent.rmdir()  # only works if it is empty now
-            except OSError:
-                pass
+            remove_link(path)
 
 
 class KnownTags:
@@ -130,7 +148,7 @@ class KnownTags:
             if path.name.startswith("."):  # being written
                 continue
             try:
-                with sf.SoundFile(path) as file:
+                with sf.SoundFile(os.fsencode(path)) as file:  # see open_audio()
                     ours, tags = file.software.startswith(SOFTWARE), split_tags(file.genre)
                 if ours:
                     self.add(tags)
@@ -195,7 +213,7 @@ class Saver:
                 path = self._give_name(hidden)
                 try:
                     link(self._library, path.name, self.tags)
-                except OSError as exc:
+                except Exception as exc:  # noqa: BLE001 - the sample itself is saved
                     self.linked, self.detail = False, repr(exc)
                 self.path = path
         except FileNotFoundError:
@@ -203,6 +221,8 @@ class Saver:
         except (OSError, sf.SoundFileError, AssertionError, EOFError) as exc:
             # soundfile only says "assertion failed" when the disk is full.
             self.error, self.detail = self._explain(exc), repr(exc)
+        except Exception as exc:  # noqa: BLE001 - never lose a sample without a word
+            self.error, self.detail = self._explain(exc), traceback.format_exc()
         finally:
             try:
                 hidden.unlink(missing_ok=True)
@@ -245,7 +265,8 @@ class Saver:
             file.title = self._name
             if self.tags:  # soundfile refuses an empty text
                 file.genre = "; ".join(self.tags)
-            file.comment = (f"From {recording.path.name}, {clock(sound.start / recording.rate)}"
+            file.comment = (f"From {readable(recording.path.name)}, "
+                            f"{clock(sound.start / recording.rate)}"
                             f" to {clock(sound.end / recording.rate)}")
             for block in self._blocks():
                 file.write(block)

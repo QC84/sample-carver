@@ -7,6 +7,7 @@ new picture, and each call moves or zooms a little: that is what makes it smooth
 
 import sys
 import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -82,6 +83,9 @@ class Loader(QThread):
             self.recording.scan(self.progress.emit, self.isInterruptionRequested)
         except RecordingError as exc:
             self.failed.emit(str(exc))
+        except Exception:  # noqa: BLE001 - or the window would wait forever
+            traceback.print_exc()
+            self.failed.emit(f"This file couldn't be read: {self.recording.path}")
         else:
             if not self.isInterruptionRequested():
                 self.loaded.emit()

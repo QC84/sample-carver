@@ -159,6 +159,35 @@ def test_links_are_repaired_at_start(save, folder, library_):
     assert names(library_ / "drums") == ["boom.flac"]
 
 
+def test_a_new_sample_does_not_inherit_the_links_of_a_deleted_one(save, folder, library_):
+    save("kick", ["drums", "loud"])
+    (folder / "kick.flac").unlink()  # by hand, while scarve is open
+    save("kick", ["bass", "loud"])
+    assert names(library_) == ["all", "bass", "loud"]  # "drums" is empty: gone
+
+
+def test_links_follow_the_tags_written_in_the_sample(save, library_):
+    save("kick", ["drums"])
+    save("snare", ["drums"])
+    wrong = library_ / "bass"
+    wrong.mkdir()
+    (wrong / "kick.flac").symlink_to("../all/kick.flac")  # a tag it doesn't have
+    (wrong / "snare.flac").write_text("precious")         # a real file
+    (wrong / "mine.flac").symlink_to("../all/kick.flac")  # a name we never give
+    (library_ / "percussion").symlink_to("drums")         # another way into "drums"
+    KnownTags(library_)._thread.join()
+    assert names(wrong) == ["mine.flac", "snare.flac"]
+    assert names(library_ / "drums") == ["kick.flac", "snare.flac"]
+
+
+def test_links_of_a_file_that_is_not_ours_are_left_alone(library_, make_file):
+    make_file("library/all/other.flac")
+    (library_ / "drums").mkdir()
+    (library_ / "drums" / "other.flac").symlink_to("../all/other.flac")
+    KnownTags(library_)._thread.join()
+    assert names(library_ / "drums") == ["other.flac"]
+
+
 def test_only_our_own_dead_links_are_removed(library_, tmp_path):
     mine = library_ / "mine"
     mine.mkdir()
@@ -200,6 +229,43 @@ def test_a_folder_that_is_gone_or_read_only_is_explained(save, folder, monkeypat
     monkeypatch.setattr(Saver, "_write", refuse)
     assert "isn't allowed to write" in save().error
     assert names(folder) == []
+
+
+def test_an_unexpected_error_is_told(save, folder, monkeypatch):
+    def fail(self, path):
+        raise ValueError("a surprise")
+    monkeypatch.setattr(Saver, "_write", fail)
+    saver = save()
+    assert saver.path is None and "couldn't be written" in saver.error
+    assert "a surprise" in saver.detail
+    assert names(folder) == []
+
+
+def test_an_unexpected_error_with_the_links_still_counts_as_saved(save, folder, monkeypatch):
+    def fail(*args):
+        raise ValueError("a surprise")
+    monkeypatch.setattr(library, "link", fail)
+    saver = save()
+    assert saver.path == folder / "kick.flac" and saver.path.exists()
+    assert saver.error is None and not saver.linked
+
+
+def test_a_recording_with_a_badly_encoded_name(save, make_file):
+    path = make_file()
+    path = path.rename(path.with_name("caf\udce9.flac"))  # "café" from an old computer
+    saver = save(default_name(path, 0), ["drums"], path=path)
+    assert saver.error is None and saver.path.name == "caf--0m00s.flac"
+    with sf.SoundFile(saver.path) as file:
+        assert file.comment.startswith("From caf?.flac, ")
+
+
+def test_a_badly_encoded_name_in_the_library_does_not_stop_the_others(save, folder, library_):
+    for name in ("a", "b", "c"):
+        save(name, ["drums"])
+    (library_ / "drums" / "c.flac").unlink()
+    (folder / "b.flac").rename(folder / "caf\udce9.flac")
+    KnownTags(library_)._thread.join()
+    assert names(library_ / "drums") == ["a.flac", "c.flac", "caf\udce9.flac"]
 
 
 def test_a_name_taken_for_nothing_is_given_back(save, folder, monkeypatch):

@@ -345,6 +345,15 @@ def test_file_without_sound_closes_with_a_reason(open_window, make_file):
     assert not window.isVisible()
 
 
+def test_an_unexpected_error_while_reading_closes_with_a_reason(open_window, monkeypatch, capfd):
+    def fail(*args):
+        raise ValueError("a surprise")
+    monkeypatch.setattr(Recording, "scan", fail)
+    window = open_window()
+    assert "couldn't be read" in window.error and not window.isVisible()
+    assert "a surprise" in capfd.readouterr().err
+
+
 def test_clock():
     assert clock(72.5) == "1:12.500"
     assert clock(59.9996) == "1:00.000"
@@ -714,6 +723,19 @@ def test_a_failed_save_keeps_what_was_typed(save_window):
     key(window, Key.Key_Return)
     finish(window)
     assert saved(window) == ["kick.flac"]
+
+
+def test_an_unexpected_error_keeps_what_was_typed(save_window, monkeypatch):
+    def fail(self, path):
+        raise ValueError("a surprise")
+    monkeypatch.setattr("scarve.library.Saver._write", fail)
+    window = save_window
+    QTest.keyClick(window, Key.Key_Return)
+    typed(window, "kick")
+    key(window, Key.Key_Return)
+    finish(window)
+    assert window.panel.isVisible() and window.panel.name.text() == "kick"
+    assert "couldn't be written" in window.panel._info.text() and not window._recap
 
 
 def test_a_save_can_be_cancelled(save_window, monkeypatch):

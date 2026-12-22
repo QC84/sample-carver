@@ -9,6 +9,7 @@ A "frame" is one instant of sound: one value for the left channel and one
 for the right. There are 48000 frames per second in scatch's recordings.
 """
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -153,7 +154,8 @@ def open_audio(path: Path) -> sf.SoundFile:
     if path.stat().st_size == 0:
         raise RecordingError(f"This file is empty: {path}")
     try:
-        file = sf.SoundFile(path)
+        # As bytes: some old file names can't be decoded, and soundfile would crash.
+        file = sf.SoundFile(os.fsencode(path))
     except (sf.LibsndfileError, TypeError) as exc:  # TypeError: a ".raw" name
         raise RecordingError(
             f"This isn't a FLAC or WAV recording, or it is damaged: {path}") from exc
