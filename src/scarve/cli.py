@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         epilog="Example: scarve recording.flac --dir ~/Samples/library")
     p.add_argument("file", type=Path, nargs="?", help="the FLAC or WAV recording to open")
     p.add_argument("--dir", type=Path, metavar="FOLDER",
-                   help="where to save the samples (required)")
+                   help="your library: where to save the samples (required)")
     p.add_argument("-y", "--yes", action="store_true",
                    help="don't ask to confirm the CPU and RAM use")
     p.add_argument("--version", action="version", version=f"scarve {__version__}")
@@ -88,14 +88,14 @@ def main(argv: list[str] | None = None) -> int:
           + ("" if folder.exists() else " (it doesn't exist yet: scarve will create it)"))
     if not confirm_usage(recording, args.yes):
         return 1
-    from .library import remove_leftovers
+    from .library import ALL, remove_leftovers
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ALL).mkdir(parents=True, exist_ok=True)
         remove_leftovers(folder)
     except OSError as exc:
         print(f"This folder can't be used: {folder}\n{exc.strerror}", file=sys.stderr)
         return 1
-    if not os.access(folder, os.W_OK | os.X_OK):
+    if not all(os.access(path, os.W_OK | os.X_OK) for path in (folder, folder / ALL)):
         print(f"scarve isn't allowed to write in this folder: {folder}", file=sys.stderr)
         return 1
     return show(recording, folder)

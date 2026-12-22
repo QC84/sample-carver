@@ -1,13 +1,19 @@
-"""The folder of finished samples: naming, tagging and saving them. No Qt here.
+"""The library of finished samples: naming, tagging and saving them. No Qt here.
 
-A sample is a 24-bit FLAC. Its tags are in the file name, so that any file
-manager finds them, and inside the file, so that they survive a renaming:
-TITLE is the name, GENRE the tags ("drums; lofi"), COMMENT where it comes from.
+    library/all/dusty-break.flac       the samples themselves, all of them
+    library/drums/dusty-break.flac     a link to ../all/dusty-break.flac
+    library/lofi/dusty-break.flac      another one
+
+A link takes no space: opening it opens the sample. The tags are also written
+inside each sample, and that is what counts: the links are made again from them
+if they are missing. TITLE is the name, GENRE the tags ("drums; lofi"), COMMENT
+where the sample comes from.
 """
 
 import os
 import re
 import shutil
+import sys
 import threading
 from collections import Counter
 from pathlib import Path
@@ -20,6 +26,7 @@ from .recording import READ_FRAMES
 
 SOFTWARE = "scarve"   # written in each sample, to tell ours from other files
 MAX_NAME_BYTES = 200  # Linux allows 255; this leaves room for "-2.flac"
+ALL = "all"           # the folder of the samples themselves
 HIDDEN = ".scarve-{pid}.flac"  # the name of a sample while it is being written
 
 
@@ -34,27 +41,64 @@ def default_name(recording: Path, seconds: float) -> str:
     return f"{recording.stem}-{int(seconds) // 60}m{int(seconds) % 60:02}s"
 
 
+def clean_tag(text: str) -> str:
+    """" Lo   Fi" -> "lo fi"."""
+    return " ".join(text.lower().split())
+
+
 def split_tags(text: str) -> list[str]:
     """"Drums, lo  fi,drums," -> ["drums", "lo fi"]."""
-    tags = (" ".join(tag.lower().split()) for tag in re.split("[,;]", text))
+    tags = (clean_tag(tag) for tag in re.split("[,;]", text))
     return list(dict.fromkeys(tag for tag in tags if tag))  # each one once, in order
 
 
-def file_stem(name: str, tags: list[str]) -> str:
-    """The file name, without ".flac": "dusty-break_drums_lofi"."""
+def safe_name(text: str) -> str:
+    """For a file or a folder: "dusty break" -> "dusty-break". May be empty."""
     # Not allowed in a file name, on Linux or on a USB stick made for Windows.
-    parts = [re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|\s]+', "-", part).strip("-. ")
-             for part in (name, *tags)]
-    stem = "_".join(part for part in parts if part) or "sample"
+    name = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|\s]+', "-", text).strip("-. ")
     # Too long: cut it, but never in the middle of a character like "é".
-    return stem.encode()[:MAX_NAME_BYTES].decode(errors="ignore")
+    return name.encode()[:MAX_NAME_BYTES].decode(errors="ignore")
+
+
+def link(library: Path, sample: str, tags: list[str]) -> None:
+    """Put a link to all/`sample` in the folder of each tag. Safe to do again.
+
+    OSError if it isn't possible: a USB stick formatted for Windows has no links.
+    """
+    for tag in tags:
+        name = safe_name(tag)
+        if not name or name == ALL:  # a tag called "all": they are all there already
+            continue
+        folder = library / name
+        folder.mkdir(exist_ok=True)
+        try:
+            # Relative ("../all/x.flac"), so that the library can be moved.
+            (folder / sample).symlink_to(Path("..", ALL, sample))
+        except FileExistsError:  # already linked, or a file of theirs: leave it
+            pass
+
+
+def remove_dead_links(library: Path) -> None:
+    """Forget samples that were deleted from "all", or renamed there.
+
+    Only links to "all" that lead nowhere are removed, never a real file.
+    """
+    for path in library.glob("*/*.flac"):
+        if (path.is_symlink() and not path.exists()
+                and path.readlink().parent == Path("..", ALL)):
+            path.unlink(missing_ok=True)
+            try:
+                path.parent.rmdir()  # only works if it is empty now
+            except OSError:
+                pass
 
 
 class KnownTags:
-    """The tags already used in the folder, read by a thread when scarve starts."""
+    """The tags already used. When scarve starts, a thread reads them from the
+    samples, and repairs the links in passing."""
 
-    def __init__(self, folder: Path) -> None:
-        self._folder = folder
+    def __init__(self, library: Path) -> None:
+        self._library = library
         self._count: Counter[str] = Counter()
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._read, daemon=True)
@@ -64,30 +108,35 @@ class KnownTags:
         with self._lock:
             self._count.update(tags)
 
-    def suggest(self, text: str) -> list[str]:
-        """Tags for what is being typed after the last comma, most used first."""
-        *before, typed = re.split("[,;]", text)
-        typed = " ".join(typed.lower().split())
-        used = {*split_tags(",".join(before)), typed}
+    def suggest(self, typed: str, chosen: list[str]) -> list[str]:
+        """Tags that start with what is being typed, most used first."""
+        typed = clean_tag(typed)
+        used = {*chosen, typed}
         with self._lock:
             ranked = sorted(self._count.items(), key=lambda item: (-item[1], item[0]))
         return [tag for tag, _ in ranked if tag.startswith(typed) and tag not in used]
 
     def _read(self) -> None:
-        for path in self._folder.rglob("*.flac"):
+        try:
+            remove_dead_links(self._library)
+        except OSError as exc:
+            print(f"Some links couldn't be checked: {exc}", file=sys.stderr)
+        for path in (self._library / ALL).glob("*.flac"):
             if path.name.startswith("."):  # being written
                 continue
             try:
                 with sf.SoundFile(path) as file:
-                    if file.software.startswith(SOFTWARE):
-                        self.add(split_tags(file.genre))
+                    ours, tags = file.software.startswith(SOFTWARE), split_tags(file.genre)
+                if ours:
+                    self.add(tags)
+                    link(self._library, path.name, tags)
             except (sf.SoundFileError, OSError):  # not a sample of ours: never mind
                 continue
 
 
-def remove_leftovers(folder: Path) -> None:
+def remove_leftovers(library: Path) -> None:
     """Delete the unfinished files of a scarve that was killed while saving."""
-    for path in folder.glob(HIDDEN.format(pid="*")):
+    for path in (library / ALL).glob(HIDDEN.format(pid="*")):
         pid = path.stem.rpartition("-")[2]
         if pid.isdigit() and not Path("/proc", pid).exists():
             path.unlink(missing_ok=True)
@@ -98,17 +147,20 @@ class Saver:
 
     The sound is what Prepared holds, so exactly what was heard. It goes to a
     hidden file, is read again to be sure, and only then gets its real name:
-    a file you can see is always complete.
+    a file you can see is always complete. The links come last. If they can't be
+    made, the sample is still saved, and `linked` is False.
     """
 
-    def __init__(self, sound: Prepared, folder: Path, name: str, tags: list[str]) -> None:
+    def __init__(self, sound: Prepared, library: Path, name: str, tags: list[str]) -> None:
         self.tags = tags
         self.progress = 0.0
         self.path: Path | None = None
         self.error: str | None = None
         self.detail = ""  # the technical side of `error`
         self.finished = False
-        self._sound, self._folder, self._name = sound, folder, name
+        self.linked = True
+        self._sound, self._library, self._name = sound, library, name
+        self._folder = library / ALL
         self._cancelled = threading.Event()
         self._thread = threading.Thread(target=self._run)  # not a daemon: see wait()
         self._thread.start()
@@ -135,7 +187,12 @@ class Saver:
                 self._write(hidden)
                 self._check(hidden)
             if not self._cancelled.is_set():
-                self.path = self._give_name(hidden)
+                path = self._give_name(hidden)
+                try:
+                    link(self._library, path.name, self.tags)
+                except OSError as exc:
+                    self.linked, self.detail = False, repr(exc)
+                self.path = path
         except FileNotFoundError:
             self.error = f"This folder doesn't exist any more: {self._folder}"
         except (OSError, sf.SoundFileError, AssertionError, EOFError) as exc:
@@ -200,7 +257,7 @@ class Saver:
                 self._advance(len(block))
 
     def _give_name(self, hidden: Path) -> Path:
-        stem, number = file_stem(self._name, self.tags), 1
+        stem, number = safe_name(self._name) or "sample", 1
         while True:
             path = self._folder / (f"{stem}.flac" if number == 1 else f"{stem}-{number}.flac")
             try:

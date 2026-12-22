@@ -72,19 +72,38 @@ frame around the part you are looking at.
 ### Saving and tags
 
 `Enter` opens a panel with a name already filled in: type to replace it, or press
-`Enter` again to save at once. Separate tags with commas. scarve suggests the tags
-you have already used in that folder: `Tab` completes the one you are typing, so
-that you don't end up with `drum`, `drums` and `Drumz`.
+`Enter` again to save at once.
 
-A sample called `dusty break` with the tags `drums` and `lofi` becomes
-`dusty-break_drums_lofi.flac`, so any file manager can find it by tag. It is a
-24-bit FLAC with exactly the sound you heard. The same information is inside the
-file: the name as title, the tags as genre, and the recording and position as
-comment.
+Each tag sits in its own small box. scarve suggests the tags you have already
+used, so that you don't end up with `drum`, `drums` and `Drumz`:
+
+| Key | Action |
+|---|---|
+| `Tab` | Take the orange suggestion, or a new tag if there is none. Nothing typed: go to the other field |
+| `,` | Take exactly what you typed |
+| `Backspace` | Nothing typed: remove the last tag |
+
+A sample called `dusty break` with the tags `drums` and `lofi` gives:
+
+```
+library/all/dusty-break.flac       the sample
+library/drums/dusty-break.flac     a link to it
+library/lofi/dusty-break.flac      another link
+```
+
+The links take no space, and opening one opens the sample. The tags are also
+written inside the sample (as genre), with its name (title) and the recording and
+position it comes from (comment). To rename or delete a sample, do it in `all`: the
+next time scarve starts, it repairs the links. A link that you delete comes back,
+because the tag is still inside the sample.
+
+Samples are 24-bit FLAC files with exactly the sound you heard.
 
 - An existing file is never overwritten: the new one gets `-2` at the end.
 - scarve reads each sample again after writing it, and only then gives it its
   name. If something goes wrong, it says why, and what you typed is still there.
+- USB sticks formatted for Windows (FAT, exFAT) can't hold links. There, samples are
+  only saved in `all`, and scarve says so.
 - If you quit while a sample is being saved, scarve finishes it first.
 
 ## Run the tests

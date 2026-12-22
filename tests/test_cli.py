@@ -110,7 +110,7 @@ def test_a_new_folder_is_announced_then_created(make_file, shown, monkeypatch, t
     assert not new.parent.exists()
     monkeypatch.setattr("builtins.input", lambda question: "y")
     assert cli.main([str(make_file()), "--dir", str(new)]) == 0
-    assert shown == [new] and new.is_dir()
+    assert shown == [new] and (new / "all").is_dir()
 
 
 def test_a_folder_that_cannot_be_used_is_refused(make_file, shown, tmp_path, monkeypatch, capsys):

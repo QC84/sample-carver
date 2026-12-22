@@ -90,7 +90,7 @@ class Loader(QThread):
 class Window(QWidget):
     def __init__(self, recording: Recording, folder: Path) -> None:
         super().__init__()
-        self.folder = folder  # where samples go
+        self.folder = folder  # the library, where samples go
         self.recording = recording
         self.selection: Selection | None = None  # None until the file is read
         self.view: View | None = None
@@ -397,7 +397,12 @@ class Window(QWidget):
             return
         self._known_tags.add(saver.tags)
         self._close_panel()
-        self._say(f"Saved: {saver.path.name}", SAVED_MS)
+        if saver.linked:
+            self._say(f"Saved: {saver.path.name}", SAVED_MS)
+        else:
+            print(saver.detail, file=sys.stderr)
+            self._say(f"Saved in \"all\", but the tag folders couldn't be made: "
+                      f"{saver.path.name}", ERROR_MS)
 
     def _cancel_saving(self) -> None:
         if not self._saver:

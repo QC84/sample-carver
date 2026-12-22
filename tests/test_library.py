@@ -11,8 +11,9 @@ from scarve.library import (
     KnownTags,
     Saver,
     default_name,
-    file_stem,
+    remove_dead_links,
     remove_leftovers,
+    safe_name,
     split_tags,
 )
 from scarve.playback import Prepared
@@ -22,9 +23,14 @@ from scarve.recording import Recording
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    path = tmp_path / "library"
-    path.mkdir()
+    path = tmp_path / "library" / "all"
+    path.mkdir(parents=True)
     return path
+
+
+@pytest.fixture
+def library_(folder):
+    return folder.parent
 
 
 @pytest.fixture
@@ -35,7 +41,7 @@ def save(make_file, folder):
         recording = Recording(path or make_file())
         recording.scan()
         sounds.append(Prepared(recording, start, end))
-        saver = Saver(sounds[-1], folder, name, list(tags))
+        saver = Saver(sounds[-1], folder.parent, name, list(tags))
         saver.wait()
         return saver
     yield save_
@@ -51,7 +57,7 @@ def test_the_sample_is_exactly_the_slice(save, make_file):
     noise = np.random.default_rng(1).integers(-2**23, 2**23, (60000, 2), dtype=np.int32) << 8
     path = make_file("noise.flac", noise)
     saver = save("Dusty Break", ["drums", "lo fi"], 1000, 50000, path)
-    assert saver.error is None and saver.path.name == "Dusty-Break_drums_lo-fi.flac"
+    assert saver.error is None and saver.path.name == "Dusty-Break.flac"
     data, rate = sf.read(saver.path, dtype="int32")
     assert rate == 48000 and np.array_equal(data, noise[1000:50000])
     with sf.SoundFile(saver.path) as file:
@@ -75,7 +81,7 @@ def test_nothing_is_ever_overwritten(save, folder):
     ("a/b", "a-b"), ("../../etc", "etc"), (".hidden", "hidden"), ("été 🥁", "été-🥁"),
     ('w:h?a*t"<>|\\', "w-h-a-t"), ("...", "sample"), ("line\nbreak", "line-break")])
 def test_any_name_makes_a_usable_file_name(name, stem):
-    assert file_stem(name, []) == stem
+    assert (safe_name(name) or "sample") == stem
 
 
 def test_a_very_long_name_is_cut(save):
@@ -95,17 +101,67 @@ def test_default_name():
 def test_suggests_the_tags_of_the_samples_already_saved(save, folder, make_file):
     save("a", ["drums", "dusty"])
     save("b", ["dusty"])
-    make_file("library/other.flac")  # not made by scarve
+    make_file("library/all/other.flac")  # not made by scarve
     (folder / "broken.flac").write_text("not sound")
-    known = KnownTags(folder)
+    known = KnownTags(folder.parent)
     known._thread.join()
-    assert known.suggest("") == ["dusty", "drums"]  # most used first
-    assert known.suggest("D") == ["dusty", "drums"]
-    assert known.suggest("dr") == ["drums"]
-    assert known.suggest("drums") == []
-    assert known.suggest("dusty, d") == ["drums"]  # not twice
+    assert known.suggest("", []) == ["dusty", "drums"]  # most used first
+    assert known.suggest(" D", []) == ["dusty", "drums"]
+    assert known.suggest("dr", []) == ["drums"]
+    assert known.suggest("drums", []) == []
+    assert known.suggest("d", ["dusty"]) == ["drums"]  # not twice
     known.add(["dry"])
-    assert known.suggest("dr") == ["drums", "dry"]
+    assert known.suggest("dr", []) == ["drums", "dry"]
+
+
+# ---- a folder of links for each tag ---------------------------------------
+
+def test_each_tag_has_a_folder_that_links_to_the_sample(save, library_):
+    saver = save("Dusty Break", ["drums", "lo fi", "all", "..."])
+    assert saver.linked
+    assert names(library_) == ["all", "drums", "lo-fi"]
+    for tag in ("drums", "lo-fi"):
+        link = library_ / tag / "Dusty-Break.flac"
+        assert str(link.readlink()) == "../all/Dusty-Break.flac"
+        assert sf.read(link)[0].shape == (49000, 2)
+    moved = library_.rename(library_.with_name("moved"))  # the links still work
+    assert (moved / "drums" / "Dusty-Break.flac").exists()
+
+
+def test_a_disk_without_links_still_gets_the_sample(save, folder, monkeypatch):
+    def refuse(self, target):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    saver = save("kick", ["drums"])
+    assert saver.path == folder / "kick.flac" and saver.path.exists()
+    assert saver.error is None and not saver.linked
+
+
+def test_a_file_where_the_tag_folder_should_be_is_left_alone(save, library_):
+    (library_ / "drums").write_text("precious")
+    saver = save("kick", ["drums"])
+    assert saver.path and not saver.linked
+    assert (library_ / "drums").read_text() == "precious"
+
+
+def test_links_are_repaired_at_start(save, folder, library_):
+    save("kick", ["drums"])
+    save("snare", ["drums", "loud"])
+    (folder / "kick.flac").rename(folder / "boom.flac")  # renamed by hand
+    (folder / "snare.flac").unlink()                     # deleted by hand
+    KnownTags(library_)._thread.join()
+    assert names(library_) == ["all", "drums"]  # no empty "loud"
+    assert names(library_ / "drums") == ["boom.flac"]
+
+
+def test_only_our_own_dead_links_are_removed(library_, tmp_path):
+    mine = library_ / "mine"
+    mine.mkdir()
+    (mine / "real.flac").touch()
+    (mine / "elsewhere.flac").symlink_to("/not/there.flac")
+    (mine / "dead.flac").symlink_to("../all/gone.flac")
+    remove_dead_links(library_)
+    assert names(mine) == ["elsewhere.flac", "real.flac"]
 
 
 # ---- when saving goes wrong ------------------------------------------------
@@ -154,15 +210,15 @@ def test_cancelling_leaves_nothing(make_file, folder, monkeypatch):
     recording.scan()
     sound = Prepared(recording, 0, 50000)
     monkeypatch.setattr(Saver, "_check", lambda self, path: self._cancelled.wait(5))
-    saver = Saver(sound, folder, "kick", [])
+    saver = Saver(sound, folder.parent, "kick", ["drums"])
     saver.cancel()
     assert saver.finished and saver.path is None and saver.error is None
-    assert names(folder) == []
+    assert names(folder) == [] and names(folder.parent) == ["all"]
     sound.close()
 
 
 def test_leftovers_of_a_killed_scarve_are_removed(folder):
     for name in (f".scarve-{os.getpid()}.flac", ".scarve-99999999.flac", "kick.flac"):
         (folder / name).touch()
-    remove_leftovers(folder)
+    remove_leftovers(folder.parent)
     assert names(folder) == [f".scarve-{os.getpid()}.flac", "kick.flac"]

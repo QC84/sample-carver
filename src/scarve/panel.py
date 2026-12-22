@@ -14,8 +14,82 @@ QLineEdit { background: #14171b; color: #dfe4ea; border: 1px solid #4a525c;
             border-radius: 4px; padding: 5px 8px; font-size: 14px;
             selection-background-color: #3d6f91; }
 QLineEdit:focus { border-color: #ffb347; }
+TagField { background: #14171b; border: 1px solid #4a525c; border-radius: 4px; }
+TagField[active="true"] { border-color: #ffb347; }
+QLineEdit#tag { border: none; padding: 0 2px; background: transparent; }
+QLabel#box { background: #2b4257; color: #cfe6f7; border: 1px solid #4d7ea3;
+             border-radius: 9px; padding: 1px 8px; }
 """
 KEYS = "<b>Tab</b> other field &nbsp; <b>Enter</b> save &nbsp; <b>Esc</b> cancel"
+
+
+class TagField(QFrame):
+    """A text field where each finished tag sits in its own small box."""
+
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.values: list[str] = []
+        self._boxes: list[QLabel] = []
+        self.edit = QLineEdit(self)
+        self.edit.setObjectName("tag")
+        self.edit.textChanged.connect(self._typed)
+
+    def clear(self) -> None:
+        self.values = []
+        self.edit.clear()
+        self._rebuild()
+
+    def everything(self) -> list[str]:
+        """The boxes, and what is being typed if anything."""
+        return list(dict.fromkeys([*self.values, *split_tags(self.edit.text())]))
+
+    def add(self, tags: list[str]) -> None:
+        self.values = list(dict.fromkeys([*self.values, *tags]))
+        self._rebuild()
+
+    def remove_last(self) -> None:
+        self.values = self.values[:-1]
+        self._rebuild()
+
+    def _typed(self, text: str) -> None:
+        *finished, rest = text.replace(";", ",").split(",")
+        if finished:  # a comma was typed, or several tags were pasted
+            self.edit.setText(rest.lstrip())  # calls this again, without a comma
+            self.add(split_tags(",".join(finished)))
+        else:
+            self.changed.emit()
+
+    def _rebuild(self) -> None:
+        for box in self._boxes:
+            box.hide()
+            box.deleteLater()
+        self._boxes = []
+        for tag in self.values:
+            box = QLabel(tag, self, textFormat=Qt.TextFormat.PlainText)
+            box.setObjectName("box")
+            box.show()
+            self._boxes.append(box)
+        self.arrange()
+        self.changed.emit()
+
+    def arrange(self) -> None:
+        """Place the boxes one after the other, on several lines if needed."""
+        x, y, room = 6, 5, self.width() - 6
+        for item in (*self._boxes, self.edit):
+            item.ensurePolished()  # or it doesn't know its own size yet
+            wide = 120 if item is self.edit else min(item.sizeHint().width(), room - 6)
+            if x > 6 and x + wide > room:
+                x, y = 6, y + 28
+            # The text takes what is left of its line.
+            item.setGeometry(x, y, room - x if item is self.edit else wide, 24)
+            x += wide + 5
+        self.setFixedHeight(y + 29)
+
+    def resizeEvent(self, event) -> None:
+        self.arrange()
+        super().resizeEvent(event)
 
 
 class SavePanel(QFrame):
@@ -31,26 +105,27 @@ class SavePanel(QFrame):
         self._title.setObjectName("title")
         self._info.setWordWrap(True)
         self._info.setTextFormat(Qt.TextFormat.PlainText)
-        self.name, self.tags = QLineEdit(), QLineEdit()
-        self.tags.setPlaceholderText("separated by commas")
+        self.name, self.chosen = QLineEdit(), TagField()
+        self.tags = self.chosen.edit  # where tags are typed
         grid = QGridLayout(self)
         grid.setContentsMargins(20, 14, 20, 12)
         grid.setVerticalSpacing(8)
         grid.addWidget(self._title, 0, 0, 1, 2)
-        for row, (label, field) in enumerate((("Name", self.name), ("Tags", self.tags)), 1):
+        for row, (label, field) in enumerate((("Name", self.name), ("Tags", self.chosen)), 1):
             grid.addWidget(QLabel(label), row, 0)
             grid.addWidget(field, row, 1)
+        for field in (self.name, self.tags):
             field.installEventFilter(self)  # eventFilter() sees its keys first
         grid.addWidget(self._hint, 3, 1)
         grid.addWidget(self._info, 4, 0, 1, 2)
         grid.setColumnStretch(1, 1)
-        self.tags.textChanged.connect(self._show_suggestions)
+        self.chosen.changed.connect(self._show_suggestions)
         self.hide()
 
     def open(self, title: str, name: str) -> None:
         self._title.setText(title)
         self.name.setText(name)
-        self.tags.clear()
+        self.chosen.clear()
         self.ready()
         self.show()
         self.raise_()
@@ -80,40 +155,48 @@ class SavePanel(QFrame):
         window = self.parentWidget()
         self.setFixedWidth(min(520, window.width() - 16))
         self.setStyleSheet(STYLE)  # the colour of _info may have changed
-        self.adjustSize()
+        self.layout().activate()  # gives the tag field its width, so its lines...
+        self.chosen.arrange()
+        self.adjustSize()         # ...and so the height of the panel
         self.move((window.width() - self.width()) // 2,
                   max(0, (window.height() - self.height()) // 2))
 
     def _suggestions(self) -> list[str]:
-        return self._known.suggest(self.tags.text())
-
-    def _typing_a_tag(self) -> bool:
-        return bool(self.tags.text().replace(";", ",").rpartition(",")[2].strip())
+        return self._known.suggest(self.tags.text(), self.chosen.values)
 
     def _show_suggestions(self) -> None:
         tags = self._suggestions()[:6]
-        if not tags:
-            self._hint.setText(" ")
-            return
-        # Qt would read "<" in a tag as formatting.
-        tags = [tag.replace("&", "&amp;").replace("<", "&lt;") for tag in tags]
-        if self._typing_a_tag():
-            tags[0] = f'<b>Tab</b> <span style="color:#ffb347">{tags[0]}</span>'
-            self._hint.setText(" &nbsp; ".join(tags))
-        else:
-            self._hint.setText("Used before: " + ", ".join(tags))
+        typing = bool(self.tags.text().strip())
+        parts = []
+        for i, tag in enumerate(tags):
+            # Qt would read "<" in a tag as formatting.
+            tag = tag.replace("&", "&amp;").replace("<", "&lt;").replace(" ", "&nbsp;")
+            colour = "#ffb347" if typing and i == 0 else "#98a2ad"
+            parts.append(f'<span style="background-color:#39424b; color:{colour}">'
+                         f"&nbsp;{tag}&nbsp;</span>")
+        if parts:
+            parts.insert(0, "<b>Tab</b>" if typing else "Used before:")
+        elif typing:
+            parts = ["<b>Tab</b> or <b>,</b> &nbsp;new tag"]
+        self._hint.setText(" &nbsp;".join(parts) or " ")
+        if self.isVisible():
+            self.place()  # the tags may need one line more, or less
 
-    def _complete(self) -> bool:
-        """Finish the tag being typed with the first suggestion."""
-        tags = self._suggestions()
-        if not (self.tags.hasFocus() and self._typing_a_tag() and tags):
+    def _finish_tag(self) -> bool:
+        """Tab: put the first suggestion in a box, or else what was typed."""
+        if not (self.tags.hasFocus() and self.tags.text().strip()):
             return False
-        before = split_tags(self.tags.text().replace(";", ",").rpartition(",")[0])
-        self.tags.setText(", ".join([*before, tags[0]]) + ", ")
+        tags = self._suggestions()[:1] or split_tags(self.tags.text())
+        self.tags.clear()
+        self.chosen.add(tags)
         return True
 
     def eventFilter(self, field, event) -> bool:
         """True means "dealt with": the field doesn't get the key."""
+        if field is self.tags and event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self.chosen.setProperty("active", event.type() == QEvent.Type.FocusIn)
+            self.chosen.style().unpolish(self.chosen)  # makes Qt read the style again
+            self.chosen.style().polish(self.chosen)
         if event.type() != QEvent.Type.KeyPress:
             return False
         key = event.key()
@@ -126,9 +209,12 @@ class SavePanel(QFrame):
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             # Not a repeat: the Enter that opened the panel may still be down.
             if not event.isAutoRepeat():
-                self.submitted.emit(self.name.text().strip(), split_tags(self.tags.text()))
-        elif key == Qt.Key.Key_Backtab or key == Qt.Key.Key_Tab and not self._complete():
+                self.submitted.emit(self.name.text().strip(), self.chosen.everything())
+        elif key == Qt.Key.Key_Backtab or key == Qt.Key.Key_Tab and not self._finish_tag():
             (self.tags if field is self.name else self.name).setFocus()
+        elif key == Qt.Key.Key_Backspace and field is self.tags and not field.text():
+            if not event.isAutoRepeat():  # held to delete text: stop at the boxes
+                self.chosen.remove_last()
         elif key != Qt.Key.Key_Tab:
             return False
         return True
