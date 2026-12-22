@@ -339,6 +339,16 @@ def test_the_height_of_the_wave_is_its_real_level(open_window, make_file, level,
     assert len(rows) == pytest.approx(200 * share_, abs=3)
 
 
+@pytest.mark.parametrize("height", [200, 2700, 4300])
+def test_the_wave_is_right_in_a_very_tall_window(open_window, make_file, height):
+    square = np.where(np.arange(96000) // 50 % 2, 0.5, -0.5)
+    window = open_window(make_file("square.wav", square))
+    cover = window._cover(0, 0.0, 96000.0, 400, height, 1.0)
+    rows = np.flatnonzero(cover[:, 200])
+    assert (rows[0], rows[-1]) == pytest.approx((height / 4, height * 3 / 4), abs=2)
+    assert len(rows) == rows[-1] - rows[0] + 1  # no hole
+
+
 def test_file_without_sound_closes_with_a_reason(open_window, make_file):
     window = open_window(make_file("none.wav", np.zeros((0, 2))))
     assert "no sound" in window.error
@@ -489,6 +499,19 @@ def test_loop_mode(play_window):
     assert window.loop and not player.loop  # Ctrl+Space plays once, whatever happens
 
 
+def test_loop_on_and_off_are_always_shown_at_the_same_place(play_window, monkeypatch):
+    window, drawn = play_window, []
+    monkeypatch.setattr(window, "_draw_label", lambda painter, text, colour, **where:
+                        drawn.append((text, where)))
+    window.grab()
+    QTest.keyClick(window, Key.Key_L)
+    window.grab()
+    QTest.keyClick(window, Key.Key_L)
+    window.grab()
+    assert [text for text, _ in drawn] == ["Loop off", "Loop on", "Loop off"]  # and nothing else
+    assert drawn[0][1] == drawn[1][1] == drawn[2][1]
+
+
 def test_the_prepared_slice_is_used_again_until_a_marker_moves(play_window):
     window = play_window
     first = play(window).sound
@@ -579,7 +602,7 @@ def test_name_tags_and_save(save_window):
     typed(window, "wasd l")  # letters are only letters here
     key(window, Key.Key_Tab)
     window.panel.tags.setFocus()  # nothing has the focus without a real desktop
-    typed(window, "Drums, kick", "tags")
+    typed(window, "Drums kick", "tags")
     window.grab()
     key(window, Key.Key_Return, "tags")
     finish(window)
@@ -622,12 +645,18 @@ def test_tags_go_in_boxes(save_window):
     assert window.panel._hint.text().index("dusty") < window.panel._hint.text().index("drums")
     key(window, Key.Key_Tab, "tags")  # completes with the first suggestion
     assert chosen.values == ["dusty"] and window.panel.tags.text() == ""
-    typed(window, "Drum,", "tags")  # a comma takes exactly what was typed
+    typed(window, "Dr,um;", "tags")  # these can't be in a tag: ignored
+    assert chosen.values == ["dusty"] and window.panel.tags.text() == "Drum"
+    key(window, Key.Key_Space, "tags")  # a space takes exactly what was typed
     assert chosen.values == ["dusty", "drum"]
+    typed(window, "drums", "tags")
+    assert "used before" in window.panel._hint.text()
+    assert "new" not in window.panel._hint.text()
+    window.panel.tags.clear()
     typed(window, "new", "tags")
     key(window, Key.Key_Tab, "tags")  # Tab only completes, and there is nothing to
     assert chosen.values == ["dusty", "drum"] and window.panel.tags.text() == "new"
-    key(window, Key.Key_Space, "tags")  # a space ends the tag, like a comma
+    key(window, Key.Key_Space, "tags")
     key(window, Key.Key_Space, "tags")
     assert chosen.values == ["dusty", "drum", "new"] and window.panel.tags.text() == ""
     typed(window, "x", "tags")
@@ -635,7 +664,7 @@ def test_tags_go_in_boxes(save_window):
     assert len(chosen.values) == 3
     key(window, Key.Key_Backspace, "tags")  # nothing typed: the last box
     assert chosen.values == ["dusty", "drum"]
-    window.panel.tags.insert("a, Dusty ;b, c")  # as when pasting
+    window.panel.tags.insert("a, Dusty ; b, c")  # as when pasting
     assert chosen.values == ["dusty", "drum", "a", "b"] and window.panel.tags.text() == "c"
     window.grab()
     key(window, Key.Key_Return, "tags")
@@ -674,6 +703,27 @@ def test_many_tags_take_several_lines(save_window):
     assert not any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i])
     assert window.panel.height() > before
     assert window.rect().contains(window.panel.geometry())
+
+
+def test_enter_only_closes_the_recap(save_window):
+    window = save_window
+    QTest.keyClick(window, Key.Key_Return)
+    key(window, Key.Key_Return)
+    finish(window)
+    assert window._recap
+    QTest.keyClick(window, Key.Key_Return)
+    assert not window._recap and not window.panel.isVisible()
+    QTest.keyClick(window, Key.Key_Return)  # and then it saves again, as usual
+    assert window.panel.isVisible()
+
+
+def test_a_file_in_the_way_of_a_tag_folder_is_explained(save_window):
+    (save_window.folder / "drums").touch()
+    QTest.keyClick(save_window, Key.Key_Return)
+    typed(save_window, "drums", "tags")
+    key(save_window, Key.Key_Return, "tags")
+    finish(save_window)
+    assert "drums" in save_window._recap[-1][1] and "a file" in save_window._recap[-1][1]
 
 
 def test_a_disk_without_links_is_explained(save_window, monkeypatch):
@@ -748,6 +798,8 @@ def test_a_save_can_be_cancelled(save_window, monkeypatch):
     window._follow_saving()
     assert "Saving" in window.panel._info.text()
     key(window, Key.Key_Escape)
+    held = QKeyEvent(QEvent.Type.KeyPress, Key.Key_Escape, Qt.KeyboardModifier.NoModifier, "", True)
+    QApplication.sendEvent(window.panel.name, held)  # Esc is still down
     assert window.panel.isVisible() and window.panel.name.text() == "kick"
     assert saved(window) == [] and window._saver is None
 

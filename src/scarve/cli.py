@@ -134,6 +134,7 @@ def show(recording, folder: Path) -> int:
     app.setDesktopFileName("scarve")
     window = Window(recording, folder)
     window.show()
+    print("scarve is running... (Ctrl+Q in its window to quit)", flush=True)
     app.exec()  # returns once the window is closed
     if window.error:
         print(window.error, file=sys.stderr)

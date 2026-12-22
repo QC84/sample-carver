@@ -148,6 +148,16 @@ def test_a_folder_that_cannot_be_used_is_refused(make_file, shown, tmp_path, mon
     assert not shown
 
 
+def test_says_that_it_is_running(make_file, tmp_path, monkeypatch, capsys):
+    from PySide6.QtWidgets import QApplication
+
+    from scarve.recording import Recording
+    monkeypatch.setattr(QApplication, "exec", lambda *args: QApplication.closeAllWindows())
+    monkeypatch.setattr(cli.signal, "signal", lambda *args: None)
+    assert cli.show(Recording(make_file()), tmp_path / "library") == 0
+    assert "scarve is running... (Ctrl+Q in its window to quit)" in capsys.readouterr().out
+
+
 def test_only_the_portal_warning_is_hidden():
     # Found on KDE: "Failed to register with host portal ... App info not found".
     from PySide6.QtCore import QLoggingCategory, QtMsgType
