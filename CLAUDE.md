@@ -26,5 +26,4 @@ make check                          # ruff + pytest, in .venv; no sound card nee
 ## Quentin's test machine
 
 Debian 13, KDE Plasma, usually on Wayland but sometimes on X11: support both.
-Its `gh` is old: `gh pr view N` fails, so use
-`gh pr view N --json title,state,body`.
+Its `gh` is old: `gh pr view N` fails, so use `gh pr view N --web`.
