@@ -28,6 +28,7 @@ def screen_problem() -> str | None:
 
 def confirm_usage(recording, yes: bool) -> bool:
     """Say what scarve will use, and ask whether to go on."""
+    from .playback import SAMPLE_BYTES
     from .usage import available_ram, expected_ram, human
     ram = human(expected_ram(recording.expected, recording.channels))
     available = available_ram()
@@ -35,6 +36,8 @@ def confirm_usage(recording, yes: bool) -> bool:
           + (f" ({human(available)} available)." if available else "."))
     print("CPU: almost none while nothing moves, up to one core while reading "
           "the file, moving or zooming.")
+    minute = human(60 * recording.rate * recording.channels * SAMPLE_BYTES)
+    print(f"Disk: about {minute} per minute of sound you play, freed when you quit.")
     if yes:
         return True
     if not sys.stdin.isatty():
@@ -53,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="scarve",
         description="Carve tagged samples out of audio recordings, from the keyboard.",
-        epilog="Early days: you can place Start and End, but not listen or save yet.")
+        epilog="Early days: you can place Start and End, and listen, but not save yet.")
     p.add_argument("file", type=Path, nargs="?", help="the FLAC or WAV recording to open")
     p.add_argument("-y", "--yes", action="store_true",
                    help="don't ask to confirm the CPU and RAM use")

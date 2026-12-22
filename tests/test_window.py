@@ -348,3 +348,159 @@ def test_sharp_again_after_scrolling(open_window, monkeypatch):
     QTest.keyRelease(window, Key.Key_D)
     window.grab()
     assert window._pictures[0][0][2] == 2 * window.width()
+
+
+# ---- playing: real key events, with a made-up player ---------------------
+
+class FakePlayer:
+    def __init__(self, sound, origin, loop, can_loop):
+        self.sound, self.origin, self.loop, self.can_loop = sound, origin, loop, can_loop
+        self.position, self.finished, self.stopped = origin, False, False
+        self.error, self.detail = None, ""
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def play_window(open_window, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr("scarve.window.Player", FakePlayer)
+    window = open_window()
+    window.selection.start, window.selection.end = 10000, 90000
+    return window
+
+
+def play(window, modifiers=Qt.KeyboardModifier.NoModifier):
+    QTest.keyClick(window, Key.Key_Space, modifiers)
+    if window._prepared:
+        window._prepared._thread.join()
+    window._follow_playback()
+    return window._player
+
+
+def test_the_three_play_keys(play_window):
+    window = play_window
+    assert play(window).origin == 10000
+    window._player.position = 30000
+    window._follow_playback()
+    window.grab()
+    QTest.keyClick(window, Key.Key_Space)
+    assert not window.playing and window.cursor == 30000
+    assert play(window, Qt.KeyboardModifier.ShiftModifier).origin == 30000
+    QTest.keyClick(window, Key.Key_Escape)
+    window.selection.end = 95000
+    window.loop = True
+    player = play(window, Qt.KeyboardModifier.ControlModifier)
+    assert player.origin == 10000 and not player.can_loop  # shorter than 2 s
+    QTest.keyClick(window, Key.Key_Escape)
+    window.recording.rate = 10000
+    assert play(window, Qt.KeyboardModifier.ControlModifier).origin == 75000
+
+
+@pytest.mark.parametrize("keys", [[Key.Key_A], [Key.Key_D], [Key.Key_I, Key.Key_U]])
+def test_markers_are_locked_while_playing(play_window, keys):
+    window = play_window
+    play(window)
+    for key in keys:
+        QTest.keyPress(window, key)
+    window.tick(0.05)
+    assert window._notice == "Playing: Space or Esc to stop"
+    window.grab()
+    for key in keys:
+        QTest.keyRelease(window, key)
+    selection = window.selection
+    assert (selection.start, selection.end, selection.selected) == (10000, 90000, "start")
+    assert not window.asking_reset and window.playing
+    QTest.keyClick(window, Key.Key_Space)
+    assert not window._notice
+
+
+def test_playing_stops_a_marker_that_is_moving(play_window):
+    window = play_window
+    hold(window, Key.Key_A, 0.1)
+    hold(window, Key.Key_D, 0.1)
+    play(window)
+    start = window.selection.start
+    window.tick(0.05)
+    QTest.keyRelease(window, Key.Key_D)  # A is still down
+    window.tick(0.05)
+    assert window.selection.start == start
+
+
+def test_tab_and_zoom_work_while_playing(play_window):
+    play(play_window)
+    QTest.keyClick(play_window, Key.Key_Tab)
+    assert play_window.selection.selected == "end" and not play_window._notice
+    assert (play_window.selection.start, play_window.selection.end) == (10000, 90000)
+    QTest.keyClick(play_window, Key.Key_W)
+    assert play_window.view.span == 48000 and play_window.playing
+
+
+def test_loop_mode(play_window):
+    window = play_window
+    QTest.keyClick(window, Key.Key_L)
+    window.grab()
+    player = play(window)
+    assert player.loop
+    QTest.keyClick(window, Key.Key_L)
+    assert not player.loop and not window.loop
+    QTest.keyClick(window, Key.Key_Escape)
+    player = play(window, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(window, Key.Key_L)
+    assert window.loop and not player.loop  # Ctrl+Space plays once, whatever happens
+
+
+def test_the_prepared_slice_is_used_again_until_a_marker_moves(play_window):
+    window = play_window
+    first = play(window).sound
+    QTest.keyClick(window, Key.Key_Space)
+    assert play(window).sound is first
+    QTest.keyClick(window, Key.Key_Space)
+    QTest.keyClick(window, Key.Key_D)
+    assert play(window).sound is not first and first.file.closed
+
+
+def test_the_cursor_goes_back_to_start(play_window):
+    window = play_window
+    play(window)
+    window._player.finished = True
+    window._follow_playback()
+    assert not window.playing and window.cursor is None
+    window.cursor = 10005
+    hold(window, Key.Key_D, 0.2)  # Start passes the cursor
+    assert window.cursor is None
+
+
+def test_a_playback_problem_is_shown_and_nothing_is_lost(play_window, capsys):
+    window = play_window
+    player = play(window)
+    player.finished, player.error, player.detail = True, "The sound stopped", "pacat said so"
+    window._follow_playback()
+    assert window._notice == "The sound stopped" and not window.playing
+    assert "pacat said so" in capsys.readouterr().err
+    assert (window.selection.start, window.selection.end) == (10000, 90000)
+    window.recording.path.unlink()
+    QTest.keyClick(window, Key.Key_D)
+    play(window)
+    assert "doesn't exist" in window._notice and not window.playing
+
+
+def test_preparing_can_be_cancelled(play_window, monkeypatch):
+    window = play_window
+    monkeypatch.setattr("scarve.playback.Prepared._write",
+                        lambda self: self._cancelled.wait(5))
+    QTest.keyClick(window, Key.Key_Space)
+    window._waiting = (*window._waiting[:2], 0.0)  # asked for a long time ago
+    QTest.keyClick(window, Key.Key_D)
+    assert "Preparing" in window._notice
+    window._clear_notice()
+    window.grab()
+    QTest.keyClick(window, Key.Key_Escape)
+    assert not window.playing and window._prepared is None
+
+
+def test_quitting_while_playing(play_window):
+    player = play(play_window)
+    QTest.keyClick(play_window, Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
+    assert player.stopped and player.sound.file.closed
