@@ -28,7 +28,8 @@ The first install downloads about 100 MB, mostly Qt, which draws the window.
 scarve ~/Samples/scatch-20261222-000330.flac --dir ~/Samples/library
 ```
 
-`--dir` is the folder your samples go to. It is created if it doesn't exist.
+`--dir` is the folder your samples go to. If it doesn't exist,
+scarve asks before creating it, even with `-y`, in case you mistyped it.
 
 scarve first says how much RAM and CPU to expect and asks to continue. Add `-y`
 to skip the question. The window shows what it really uses, at the bottom right

@@ -26,6 +26,20 @@ def screen_problem() -> str | None:
     return None
 
 
+def ask(question: str, no_terminal: str) -> bool:
+    """A yes/no question, where Enter means yes."""
+    if not sys.stdin.isatty():
+        # No one can answer (e.g. started from a script): refuse, don't hang.
+        print(no_terminal)
+        return False
+    try:
+        answer = input(f"{question} [Y/n] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):  # Ctrl+D or Ctrl+C: no answer, so no
+        print()
+        return False
+    return answer in ("", "y", "yes")
+
+
 def confirm_usage(recording, yes: bool) -> bool:
     """Say what scarve will use, and ask whether to go on."""
     from .playback import SAMPLE_BYTES
@@ -38,18 +52,7 @@ def confirm_usage(recording, yes: bool) -> bool:
           "the file, moving or zooming.")
     minute = human(60 * recording.rate * recording.channels * SAMPLE_BYTES)
     print(f"Disk: about {minute} per minute of sound you play, freed when you quit.")
-    if yes:
-        return True
-    if not sys.stdin.isatty():
-        # No one can answer (e.g. started from a script): refuse, don't hang.
-        print("Not a terminal: add -y to start without the question.")
-        return False
-    try:
-        answer = input("Continue? [Y/n] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):  # Ctrl+D or Ctrl+C: no answer, so no
-        print()
-        return False
-    return answer in ("", "y", "yes")
+    return yes or ask("Continue?", "Not a terminal: add -y to start without the question.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,8 +87,13 @@ def main(argv: list[str] | None = None) -> int:
     if folder.exists() and not folder.is_dir():
         print(f"This isn't a folder: {folder}", file=sys.stderr)
         return 1
-    print(f"Samples will be saved in {folder}"
-          + ("" if folder.exists() else " (it doesn't exist yet: scarve will create it)"))
+    new = not folder.exists()
+    if new:  # asked even with -y: it may be a typing mistake
+        print(f"This folder doesn't exist yet: {folder}")
+        if not ask("Create it?", "Not a terminal: create the folder first."):
+            return 1
+    else:
+        print(f"Samples will be saved in {folder}")
     if not confirm_usage(recording, args.yes):
         return 1
     from .library import ALL, remove_leftovers
@@ -98,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     if not all(os.access(path, os.W_OK | os.X_OK) for path in (folder, folder / ALL)):
         print(f"scarve isn't allowed to write in this folder: {folder}", file=sys.stderr)
         return 1
+    if new:
+        print(f"Folder created. Samples will be saved in {folder}")
     return show(recording, folder)
 
 

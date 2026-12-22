@@ -8,6 +8,7 @@ DIR = ["--dir", "library"]  # in the test's own folder, see in_a_temporary_folde
 @pytest.fixture(autouse=True)
 def in_a_temporary_folder(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "library").mkdir()
 
 
 def test_version(capsys):
@@ -102,18 +103,40 @@ def test_dir_is_required(make_file, capsys):
     assert "--dir ~/Samples/library" in capsys.readouterr().err
 
 
-def test_a_new_folder_is_announced_then_created(make_file, shown, monkeypatch, tmp_path, capsys):
-    new = tmp_path / "a" / "b"
-    monkeypatch.setattr("builtins.input", lambda question: "n")
-    assert cli.main([str(make_file()), "--dir", str(new)]) == 1
-    assert "will create it" in capsys.readouterr().out
-    assert not new.parent.exists()
-    monkeypatch.setattr("builtins.input", lambda question: "y")
-    assert cli.main([str(make_file()), "--dir", str(new)]) == 0
+def test_asks_before_creating_the_folder_even_with_y(make_file, shown, monkeypatch, tmp_path,
+                                                     capsys):
+    new, questions = tmp_path / "a" / "b", []
+    monkeypatch.setattr("builtins.input", lambda question: questions.append(question) or "n")
+    assert cli.main(["-y", str(make_file()), "--dir", str(new)]) == 1
+    assert questions == ["Create it? [Y/n] "]
+    assert f"doesn't exist yet: {new}" in capsys.readouterr().out
+    assert not new.parent.exists() and not shown
+    monkeypatch.setattr("builtins.input", lambda question: "")
+    assert cli.main(["-y", str(make_file()), "--dir", str(new)]) == 0
     assert shown == [new] and (new / "all").is_dir()
+    assert "Folder created" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda question: pytest.fail("it asked again"))
+    assert cli.main(["-y", str(make_file()), "--dir", str(new)]) == 0
+    assert "created" not in capsys.readouterr().out
+
+
+def test_the_folder_is_only_created_once_everything_is_confirmed(make_file, shown, monkeypatch,
+                                                                 tmp_path):
+    answers = iter(["y", "n"])  # the folder, then the CPU and RAM
+    monkeypatch.setattr("builtins.input", lambda question: next(answers))
+    assert cli.main([str(make_file()), "--dir", str(tmp_path / "new")]) == 1
+    assert not (tmp_path / "new").exists() and not shown
+
+
+def test_no_terminal_to_ask_about_the_folder(make_file, shown, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli.sys, "stdin", type("Pipe", (), {"isatty": lambda self: False})())
+    assert cli.main(["-y", str(make_file()), "--dir", str(tmp_path / "new")]) == 1
+    assert "create the folder first" in capsys.readouterr().out
+    assert not (tmp_path / "new").exists()
 
 
 def test_a_folder_that_cannot_be_used_is_refused(make_file, shown, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda question: "y")
     file = make_file()
     assert cli.main(["-y", str(file), "--dir", str(file)]) == 1
     assert "isn't a folder" in capsys.readouterr().err
