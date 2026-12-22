@@ -173,6 +173,24 @@ def test_tab_keeps_the_picture_still_if_the_marker_is_visible(open_window):
     assert not window._timer.isActive()
 
 
+def test_the_view_starts_and_stops_sliding_gently(open_window):
+    window = open_window()
+    window.selection.start, window.selection.end = 40000, 42000
+    window.view.zoom(8, around=40000)
+    window.view.follow(40000, "start")
+    QTest.keyClick(window, Key.Key_Tab)
+    QTest.keyClick(window, Key.Key_D)
+    places = [share(window)]
+    while window._timer.isActive():
+        window.tick(0.01)
+        places.append(share(window))
+    steps = np.diff(places)
+    assert len(steps) == pytest.approx(70, abs=2)  # 0.7 s
+    assert steps.min() >= -1e-9  # never back
+    for gentle in (steps[:5], steps[-5:]):
+        assert gentle.max() < 0.35 * steps.max()
+
+
 def test_tab_while_zooming_does_not_jump(open_window):
     window = open_window()
     window.selection.start, window.selection.end = 40000, 41000
@@ -308,6 +326,15 @@ def test_draws_at_every_zoom_and_size(open_window, make_file):
             for key in [Key.Key_W] * 15 + [Key.Key_Tab] + [Key.Key_S] * 15:
                 QTest.keyClick(window, key)
                 assert not window.grab().isNull()
+
+
+@pytest.mark.parametrize("level, share_", [(1.0, 1.0), (0.5, 0.5), (0.1, 0.1)])
+def test_the_height_of_the_wave_is_its_real_level(open_window, make_file, level, share_):
+    square = np.where(np.arange(96000) // 50 % 2, level, -level)
+    window = open_window(make_file("square.wav", square))
+    cover = window._cover(0, 0.0, 96000.0, 400, 200, 1.0)
+    rows = np.flatnonzero(cover[:, 200])
+    assert len(rows) == pytest.approx(200 * share_, abs=3)
 
 
 def test_file_without_sound_closes_with_a_reason(open_window, make_file):

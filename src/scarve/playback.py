@@ -5,8 +5,8 @@
    (from the same package as scatch's `parec`). Nothing is computed while you
    listen, so moving windows or zooming can't make the sound stutter.
 
-The threads only change a few plain attributes. The window looks at them about
-30 times a second, so they never touch Qt.
+The threads only change a few plain attributes. The window looks at them for
+every picture it draws, so they never touch Qt.
 """
 
 import fcntl
@@ -30,6 +30,8 @@ BUFFER_MS = 500             # sound kept ready, so that a busy computer causes n
 CHUNK = 6 * 2048            # bytes given to pacat at a time: whole frames, mono or stereo
 LATE_LOOP_SECONDS = 0.3     # see Player._feed. Must stay below BUFFER_MS
 SPARE_DISK = 200 * 1024**2  # never fill the disk completely
+CLOCK_GAIN = 0.05           # how strongly each report corrects the cursor
+CLOCK_JUMP = 0.15           # further off than this (seconds), it jumps to the right place
 
 
 def cache_dir() -> Path:
@@ -141,7 +143,10 @@ class Player:
         self.detail = ""
         self._stopping = threading.Event()
         self._given = 0  # frames given to pacat so far
-        self._heard: tuple[float, float] | None = None  # (seconds played, when we were told)
+        # (seconds played, what our clock said when the sound began)
+        self._heard: tuple[float, float] | None = None
+        self._reports = 0
+        self._furthest = 0  # frame
         rate, channels = sound.recording.rate, sound.recording.channels
         command = ["pacat", "--playback", "--raw", "--format=s24le", f"--rate={rate}",
                    f"--channels={channels}", f"--latency-msec={BUFFER_MS}",
@@ -181,15 +186,36 @@ class Player:
         """The frame being heard now."""
         if self._heard is None:
             return self.origin
-        seconds, when = self._heard
-        # pacat tells us about 20 times a second. In between, go on by the clock,
-        # but not for long: if the sound is stuck, the cursor must be too.
-        seconds += min(0.2, time.monotonic() - when)
+        told, began = self._heard
+        # Go on by our own clock, but not far from the last report: if the sound
+        # is stuck, the cursor must be too. Small corrections never move it back.
+        seconds = min(told + 0.25, time.monotonic() - began)
         frame = max(0, min(self._given - 1, int(seconds * self.sound.recording.rate)))
+        if self._furthest - frame < CLOCK_JUMP * self.sound.recording.rate:
+            frame = max(frame, self._furthest)
+        self._furthest = frame
         first_round = self.sound.end - self.origin
         if frame < first_round:
             return self.origin + frame
         return self.sound.start + (frame - first_round) % (self.sound.end - self.sound.start)
+
+    def _report(self, told: float, now: float) -> None:
+        """pacat says how much was played, about 20 times a second.
+
+        It is right on average, but up to 20 ms early or late, which looks like
+        shaking when zoomed in. So don't believe each report: our own clock runs
+        steadily, and they only correct it little by little.
+        """
+        if told <= 0:  # not started yet
+            return
+        began = now - told
+        if self._heard and abs(began - self._heard[1]) < CLOCK_JUMP:
+            self._reports += 1
+            gain = max(CLOCK_GAIN, 1 / self._reports)  # the first ones: a plain average
+            began = self._heard[1] + gain * (began - self._heard[1])
+        else:
+            self._reports = 1
+        self._heard = told, began
 
     def _feed(self) -> None:
         """Thread: give the sound to pacat, which takes it as fast as it plays."""
@@ -242,7 +268,7 @@ class Player:
         while text := self._pacat.stderr.read(4096):
             said = (said + text)[-4096:]
             if times := re.findall(rb"Time: ([\d.]+) sec", said):
-                self._heard = float(times[-1]), time.monotonic()
+                self._report(float(times[-1]), time.monotonic())
                 said = said[said.rfind(b"Time: ") + 5:]  # don't read it twice
         self._pacat.stderr.close()
         if self._pacat.wait() != 0 and not self._stopping.is_set():

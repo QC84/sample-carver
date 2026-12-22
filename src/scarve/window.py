@@ -1,16 +1,15 @@
 """The scarve window: draws the waveform and reacts to the keyboard.
 
 Qt calls keyPressEvent and keyReleaseEvent when keys go down and up. While a
-move or zoom key is down, a timer calls tick() about 60 times a second, and each
-call moves or zooms a little: that is what makes it smooth.
+move or zoom key is down, a timer calls tick() as often as the screen can show a
+new picture, and each call moves or zooms a little: that is what makes it smooth.
 """
 
-import math
 import sys
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -27,10 +26,9 @@ ZOOM, ZOOM_SLOW, ZOOM_FAST = 2.0, 1.25, 8.0  # what one tap of W or S does
 ZOOM_PAUSE_SECONDS = 0.3  # keep it down this long and it zooms smoothly...
 # ...at this speed: 3 means that in one second it doubles 3 times (8 times closer)
 ZOOM_RATE, ZOOM_RATE_SLOW, ZOOM_RATE_FAST = 3.0, 0.75, 8.0
-SETTLE_SECONDS = 0.12  # the view slides to the marker's zone in about 3 times this
-TICK_MS = 16
+SLIDE_SECONDS = 0.7  # how long the view takes to slide to the marker's zone
+MAX_PICTURES = 144   # per second, even if the screen can show more
 USAGE_MS = 1000  # how often the CPU and RAM figures change
-PLAY_MS = 33     # how often the playback cursor moves
 LAST_SECONDS = 2.0  # what Ctrl+Space plays
 NOTICE_MS, ERROR_MS = 2500, 8000  # how long a message stays
 
@@ -50,13 +48,15 @@ HINTS_PLAYING = [("Space", "stop"), ("L", "loop"), ("Tab", "other marker"), ("W 
                  ("K I", "slow, fast"), ("Ctrl+Q", "quit")]
 
 BACKGROUND, LANE, BAR = QColor("#14171b"), QColor("#191d22"), QColor("#1c2025")
+LANE_EDGE = QColor("#5a6570")
 WAVE, WAVE_OUTSIDE = QColor("#6fb7e8"), QColor("#38464f")
 ZERO_LINE, SHADE = QColor("#39424b"), QColor(0, 0, 0, 100)
 TEXT, TEXT_DIM = QColor("#dfe4ea"), QColor("#98a2ad")
 SELECTED, UNSELECTED = QColor("#ffb347"), QColor("#a9b2bc")
 CURSOR, BOX, BOX_EDGE = QColor("#ffffff"), QColor("#262b31"), QColor("#4a525c")
 
-WAVE_HEIGHT = 0.95  # share of its lane the loudest possible sound fills
+LANE_GAP = 6  # between the boxes of the two channels
+COVER_STEPS = 16  # shades between "outside the wave" and "inside", for smooth edges
 OVERVIEW_H, FLAGS_H, STATUS_H, HINTS_H = 40, 24, 42, 32
 
 
@@ -101,6 +101,7 @@ class Window(QWidget):
         self._zooming: str | None = None  # "zoom in" or "zoom out"
         self._move_held = self._zoom_held = 0.0  # for how long, in seconds
         self._slack = 0.0  # how far outside its zone the marker may still be
+        self._slide_from = self._slide_time = 0.0  # its first value, and since when
         self._last_tick = 0.0
         self._exact = 0.0                # position, with the part under one frame
         self._pictures: dict = {}        # waveforms already drawn, see _picture
@@ -116,14 +117,14 @@ class Window(QWidget):
         self.setMinimumSize(420, 260)
         self.resize(960, 480)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._timer = QTimer(self, interval=TICK_MS, timerType=Qt.TimerType.PreciseTimer)
+        self._timer = QTimer(self, timerType=Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._on_timer)
         self._cpu = CpuMeter()
         self._usage = ""
         self._usage_timer = QTimer(self, interval=USAGE_MS)
         self._usage_timer.timeout.connect(self._refresh_usage)
         self._usage_timer.start()
-        self._play_timer = QTimer(self, interval=PLAY_MS)
+        self._play_timer = QTimer(self, timerType=Qt.TimerType.PreciseTimer)
         self._play_timer.timeout.connect(self._follow_playback)
         self._notice_timer = QTimer(self, singleShot=True)
         self._notice_timer.timeout.connect(self._clear_notice)
@@ -274,11 +275,11 @@ class Window(QWidget):
             self._prepared = Prepared(self.recording, start, end)
         self.cursor = origin
         self._waiting = origin, can_loop, time.monotonic()
-        self._play_timer.start()
+        self._play_timer.start(self._picture_ms())
         self._follow_playback()
 
     def _follow_playback(self) -> None:
-        """Called about 30 times a second: see how the sound is doing."""
+        """Called for every new picture: see how the sound is doing."""
         if self._waiting:
             origin, can_loop, _ = self._waiting
             if self._prepared.error:
@@ -296,8 +297,18 @@ class Window(QWidget):
             else:
                 self.cursor = None  # played to the end: back to Start
         elif self._player:
-            self.cursor = self._player.position
+            self._move_cursor(self._player.position)
+            return
         self.update()
+
+    def _move_cursor(self, position: int) -> None:
+        """Redraw only a strip around the old and the new place: much less work."""
+        height = self.height() - STATUS_H - HINTS_H
+        for place in (self.cursor, position):
+            self.update(QRect(int(self._x(place)) - 2, OVERVIEW_H, 5, height - OVERVIEW_H))
+            small = place * self.width() / self.recording.length
+            self.update(QRect(int(small) - 2, 0, 6, OVERVIEW_H))
+        self.cursor = position
 
     def _stop_playing(self) -> None:
         self._play_timer.stop()
@@ -347,7 +358,13 @@ class Window(QWidget):
     def _start_timer(self) -> None:
         if not self._timer.isActive():
             self._last_tick = time.monotonic()
-            self._timer.start()
+            self._timer.start(self._picture_ms())
+
+    def _picture_ms(self) -> int:
+        """Time between two pictures. Asked each time: the window may have been
+        moved to another screen."""
+        rate = max(30.0, min(MAX_PICTURES, self.screen().refreshRate()))
+        return int(1000 / rate)
 
     def _on_timer(self) -> None:
         now = time.monotonic()
@@ -359,9 +376,7 @@ class Window(QWidget):
         """Move, zoom and scroll by as much as `elapsed` seconds call for."""
         if not self._busy():
             return
-        self._slack *= math.exp(-elapsed / SETTLE_SECONDS)
-        if self._slack < 0.001:
-            self._slack = 0.0
+        self._slide(elapsed)
         if self._zooming:
             self._zoom_held += elapsed
             if self._zoom_held > ZOOM_PAUSE_SECONDS:
@@ -376,9 +391,24 @@ class Window(QWidget):
 
     def _keep_place(self) -> None:
         """Avoid a jump when a key goes down while the marker is out of its zone
-        (after Tab, for example): allow it there, then less and less in tick()."""
-        self._slack = max(self._slack, self.view.misplaced(
-            self.selection.position, self.selection.selected))
+        (after Tab, for example): allow it there, then less and less in _slide()."""
+        misplaced = self._misplaced()
+        if misplaced > self._slack:
+            self._slack = self._slide_from = misplaced
+            self._slide_time = 0.0
+
+    def _misplaced(self) -> float:
+        return self.view.misplaced(self.selection.position, self.selection.selected)
+
+    def _slide(self, elapsed: float) -> None:
+        """Bring the marker back to its zone: slowly, then faster, then slowly."""
+        if not self._slack:
+            return
+        self._slide_time += elapsed
+        done = min(1.0, self._slide_time / SLIDE_SECONDS)
+        self._slack = self._slide_from * (1 - done * done * (3 - 2 * done))
+        if not self._misplaced():  # it is there already, by its own movement
+            self._slack = 0.0
 
     def _follow(self) -> None:
         self.view.follow(self.selection.position, self.selection.selected, self._slack)
@@ -457,19 +487,23 @@ class Window(QWidget):
             painter.fillRect(QRectF(self.cursor * scale, 0, 1.5, area.height()), CURSOR)
 
     def _draw_waves(self, painter: QPainter, area: QRectF) -> None:
-        """One lane per channel."""
-        painter.fillRect(area, LANE)
+        """One box per channel. Its top and bottom edges are the loudest level a
+        file can hold, so the height of the wave shows its real level."""
         start, end = self._x(self.selection.start), self._x(self.selection.end)
-        for outside in (QRectF(0, area.top(), start, area.height()),
-                        QRectF(end, area.top(), area.width() - end, area.height())):
-            if outside.width() > 0:
-                painter.fillRect(outside, SHADE)
-        height = area.height() / self.recording.channels
-        for channel in range(self.recording.channels):
-            lane = QRectF(0, area.top() + channel * height, area.width(), height)
+        count = self.recording.channels
+        height = (area.height() - LANE_GAP * (count - 1)) // count
+        for channel in range(count):
+            lane = QRectF(0, area.top() + channel * (height + LANE_GAP), area.width(), height)
+            painter.fillRect(lane, LANE)
+            for left, right in ((0.0, start), (end, lane.width())):
+                if right > left:
+                    painter.fillRect(QRectF(left, lane.top(), right - left, height), SHADE)
             painter.fillRect(QRectF(0, lane.center().y() - 0.5, lane.width(), 1), ZERO_LINE)
             self._draw_wave(painter, lane, channel, self.view.left, self.view.span, start, end)
-            if self.recording.channels == 2:
+            painter.setPen(QPen(LANE_EDGE, 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(lane.adjusted(0.5, 0.5, -0.5, -0.5))
+            if count == 2:
                 painter.setPen(TEXT_DIM)
                 painter.drawText(QPointF(8, lane.top() + 17), "LR"[channel])
 
@@ -492,7 +526,7 @@ class Window(QWidget):
         """Zoomed in so far that each frame can be seen: mark them."""
         first, step = int(left), area.width() / span
         values = self.recording.samples(first, int(left + span) + 2)[:, channel]
-        middle, half = area.center().y(), area.height() / 2 * WAVE_HEIGHT
+        middle, half = area.center().y(), area.height() / 2
         for i, value in enumerate(values.tolist()):
             x = (first + i - left) * step
             colour = WAVE if start <= x < end else WAVE_OUTSIDE
@@ -520,20 +554,21 @@ class Window(QWidget):
             self._pictures[channel] = (key, cover, {})
         _, cover, images = self._pictures[channel]
         if colour.rgb() not in images:
-            # The colour at each of the 256 levels of cover, as Qt wants it:
-            # already multiplied by its own opacity.
-            level = np.arange(256, dtype=np.uint32)
-            shades = level << 24
-            for part, shift in ((colour.red(), 16), (colour.green(), 8), (colour.blue(), 0)):
-                shades = shades | (part * level // 255) << shift
-            # .copy(): the image must own its pixels, numpy frees its own.
-            images[colour.rgb()] = QImage(
-                shades[cover].tobytes(), width, height, width * 4,
-                QImage.Format.Format_ARGB32_Premultiplied).copy()
+            # `cover` holds numbers from 0 to COVER_STEPS. Tell Qt which colour
+            # each one stands for (the same, more or less see-through).
+            image = QImage(cover.data, width, height, width, QImage.Format.Format_Indexed8)
+            image.setColorTable([colour.rgb() & 0xFFFFFF | (step * 255 // COVER_STEPS) << 24
+                                 for step in range(COVER_STEPS + 1)])
+            images[colour.rgb()] = image.convertToFormat(
+                QImage.Format.Format_ARGB32_Premultiplied)
         return images[colour.rgb()]
 
     def _cover(self, channel, left, span, width, height, ratio) -> np.ndarray:
-        """How much of each pixel the waveform covers, 0 to 255 (smooth edges)."""
+        """How much of each pixel the waveform covers, from 0 to COVER_STEPS.
+
+        Heights are counted in steps, as small whole numbers: 4 times faster
+        than decimal ones, and this runs for every picture while scrolling.
+        """
         low, high = self.recording.columns(left, span, width)
         if channel is None:  # the overview shows both channels together
             low, high = low.min(axis=1), high.max(axis=1)
@@ -542,13 +577,15 @@ class Window(QWidget):
             # Make each bar touch the next one, or steep waves show gaps.
             low, high = (np.minimum(low, np.append(high[1:], high[-1])),
                          np.maximum(high, np.append(low[1:], low[-1])))
-        middle, half = height / 2, height / 2 * WAVE_HEIGHT
+        middle = half = height / 2
         thick = 0.8 * ratio  # half the thickness of the line in silence
-        top = (middle - np.clip(high, -1, 1) * half - thick).astype(np.float32)
-        bottom = (middle - np.clip(low, -1, 1) * half + thick).astype(np.float32)
-        rows = np.arange(height, dtype=np.float32)[:, None]
-        cover = np.minimum(rows + 1, bottom) - np.maximum(rows, top)
-        return (np.clip(cover, 0, 1) * 255).astype(np.uint8)
+        top = (middle - np.clip(high, -1, 1) * half - thick) * COVER_STEPS
+        bottom = (middle - np.clip(low, -1, 1) * half + thick) * COVER_STEPS
+        top, bottom = top.astype(np.int16), bottom.astype(np.int16)
+        rows = (np.arange(height, dtype=np.int16) * COVER_STEPS)[:, None]
+        cover = np.minimum(rows + COVER_STEPS, bottom)
+        cover -= np.maximum(rows, top)
+        return np.maximum(cover, 0, out=cover).astype(np.uint8)
 
     def _draw_markers(self, painter: QPainter, waves: QRectF) -> None:
         markers = [("start", "Start", self.selection.start), ("end", "End", self.selection.end)]
