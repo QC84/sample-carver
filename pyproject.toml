@@ -9,7 +9,11 @@ description = "Carve tagged samples out of audio recordings, from the keyboard."
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
-dependencies = []  # each library is added by the PR that first uses it
+dependencies = [
+    "numpy",
+    "soundfile",            # wraps libsndfile, which reads FLAC and WAV
+    "PySide6-Essentials",   # Qt: the window and the keyboard
+]
 
 [project.optional-dependencies]
 # `pip install .[dev]` adds the tools used by the tests and CI.

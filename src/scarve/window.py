@@ -1,0 +1,460 @@
+"""The scarve window: draws the waveform and reacts to the keyboard.
+
+Qt calls keyPressEvent and keyReleaseEvent when keys go down and up. While a
+move key is down, a timer calls tick() about 60 times a second, and each call
+moves the marker a little: that is what makes the movement smooth.
+"""
+
+import time
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+from PySide6.QtWidgets import QWidget
+
+from .recording import Recording, RecordingError
+from .selection import Selection, View, snap
+
+# Feel of the keys. First guesses, meant to be tuned by trying them.
+CROSSING_SECONDS = 4.0   # holding a move key crosses the window in this time
+SLOW, FAST = 0.1, 4.0    # what holding K or I multiplies the speed by
+RAMP_SECONDS = 0.3       # time to reach full speed, so that a tap is precise
+ZOOM, ZOOM_SLOW, ZOOM_FAST = 2.0, 1.25, 8.0  # one tap of W or S
+SNAP_GRACE_SECONDS = 0.2  # K or I let go this long before A or D still counts
+TICK_MS = 16
+
+KEYS = {
+    Qt.Key.Key_A: "left", Qt.Key.Key_Left: "left",
+    Qt.Key.Key_D: "right", Qt.Key.Key_Right: "right",
+    Qt.Key.Key_W: "zoom in", Qt.Key.Key_Up: "zoom in",
+    Qt.Key.Key_S: "zoom out", Qt.Key.Key_Down: "zoom out",
+    Qt.Key.Key_K: "slow", Qt.Key.Key_I: "fast", Qt.Key.Key_U: "reset",
+    Qt.Key.Key_Tab: "switch", Qt.Key.Key_Backtab: "switch",
+    Qt.Key.Key_Escape: "cancel",
+}
+HINTS = [("Tab", "other marker"), ("A D", "move"), ("W S", "zoom"),
+         ("K I", "slow, fast"), ("I+U", "reset"), ("Ctrl+Q", "quit")]
+
+BACKGROUND, LANE, BAR = QColor("#14171b"), QColor("#191d22"), QColor("#1c2025")
+WAVE, WAVE_OUTSIDE = QColor("#6fb7e8"), QColor("#38464f")
+ZERO_LINE, SHADE = QColor("#39424b"), QColor(0, 0, 0, 100)
+TEXT, TEXT_DIM = QColor("#dfe4ea"), QColor("#98a2ad")
+SELECTED, UNSELECTED = QColor("#ffb347"), QColor("#a9b2bc")
+
+WAVE_HEIGHT = 0.95  # share of its lane the loudest possible sound fills
+OVERVIEW_H, FLAGS_H, STATUS_H, HINTS_H = 40, 24, 42, 32
+
+
+def clock(seconds: float) -> str:
+    """72.5 -> "1:12.500"."""
+    ms = round(seconds * 1000)
+    return f"{ms // 60000}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+
+class Loader(QThread):
+    """Reads the file in the background, so the window never freezes."""
+
+    progress = Signal(float)
+    failed = Signal(str)
+    loaded = Signal()
+
+    def __init__(self, recording: Recording, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.recording = recording
+
+    def run(self) -> None:
+        try:
+            self.recording.scan(self.progress.emit, self.isInterruptionRequested)
+        except RecordingError as exc:
+            self.failed.emit(str(exc))
+        else:
+            if not self.isInterruptionRequested():
+                self.loaded.emit()
+
+
+class Window(QWidget):
+    def __init__(self, recording: Recording) -> None:
+        super().__init__()
+        self.recording = recording
+        self.selection: Selection | None = None  # None until the file is read
+        self.view: View | None = None
+        self.error: str | None = None  # why the file couldn't be read
+        self.asking_reset = False
+        self._loaded_share = 0.0
+        self._held: set[int] = set()     # keys that are down
+        self._moving: str | None = None  # "left" or "right"
+        self._moving_since = self._last_tick = 0.0
+        self._exact = 0.0                # position, with the part under one frame
+        self._speed_key_at = float("-inf")  # last time K or I was seen down
+        self._pictures: dict = {}        # waveforms already drawn, see _picture
+
+        self.setWindowTitle(f"{recording.path.name} - scarve")
+        self.setMinimumSize(420, 260)
+        self.resize(960, 480)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._timer = QTimer(self, interval=TICK_MS, timerType=Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._on_timer)
+        self.loader = Loader(recording, self)
+        self.loader.progress.connect(self._on_progress)
+        self.loader.failed.connect(self._on_failed)
+        self.loader.loaded.connect(self._on_loaded)
+        self.loader.start()
+
+    # ---- loading -------------------------------------------------------
+
+    def _on_progress(self, share: float) -> None:
+        self._loaded_share = share
+        self.update()  # asks Qt to call paintEvent soon
+
+    def _on_failed(self, message: str) -> None:
+        self.error = message
+        self.close()
+
+    def _on_loaded(self) -> None:
+        self.selection = Selection(self.recording.length)
+        self.view = View(self.recording.length)
+        self.update()
+
+    def closeEvent(self, event) -> None:
+        self._timer.stop()
+        self.loader.requestInterruption()
+        self.loader.wait()
+        super().closeEvent(event)
+
+    # ---- keyboard ------------------------------------------------------
+
+    def event(self, event) -> bool:
+        # Qt normally keeps Tab for itself, to go from one field to the next.
+        if (event.type() == event.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)):
+            self.keyPressEvent(event)
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.isAutoRepeat():  # a held key "types" again and again
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if event.key() == Qt.Key.Key_Q:
+                self.close()
+            return
+        action = KEYS.get(event.key())
+        if action is None or self.selection is None:
+            return
+        self._held.add(event.key())
+        if self.asking_reset:
+            if action == "slow":
+                self.selection.reset()
+                self.view.show_all()
+            if action in ("slow", "cancel"):
+                self.asking_reset = False
+        elif self._is_held("fast") and self._is_held("reset"):
+            self._stop_moving()
+            self.asking_reset = True
+        elif action in ("left", "right"):
+            self._start_moving(action)
+        elif action == "zoom in":
+            self.view.zoom(self._zoom_step(), self.selection.position)
+        elif action == "zoom out":
+            self.view.zoom(1 / self._zoom_step(), self.selection.position)
+        elif action == "switch":
+            self._stop_moving()
+            self.selection.switch()
+            self.view.show(self.selection.position)
+        self.update()
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.isAutoRepeat():
+            return
+        if KEYS.get(event.key()) in ("slow", "fast"):
+            self._speed_key_at = time.monotonic()
+        self._held.discard(event.key())
+        if self._moving and not self._is_held(self._moving):
+            other = "left" if self._moving == "right" else "right"
+            if self._is_held(other):
+                self._start_moving(other)
+            else:
+                self._finish_moving()
+        self.update()
+
+    def focusOutEvent(self, event) -> None:
+        # Another window gets the keyboard now, so we won't be told when the
+        # keys are let go. Without this the marker would keep running.
+        self._held.clear()
+        self._stop_moving()
+        super().focusOutEvent(event)
+
+    def _is_held(self, action: str) -> bool:
+        return any(KEYS.get(key) == action for key in self._held)
+
+    def _zoom_step(self) -> float:
+        if self._is_held("slow"):
+            return ZOOM_SLOW
+        return ZOOM_FAST if self._is_held("fast") else ZOOM
+
+    # ---- moving the selected marker --------------------------------------
+
+    def _speed(self) -> float:
+        if self._is_held("slow"):
+            return SLOW
+        return FAST if self._is_held("fast") else 1.0
+
+    def _start_moving(self, direction: str) -> None:
+        self._moving = direction
+        self._moving_since = self._last_tick = time.monotonic()
+        self._exact = float(self.selection.position)
+        # Move at once by one pixel (at least one frame), so a tap does something.
+        pixel = self.view.span / max(1, self.width())
+        self._move_by(max(1.0, pixel * self._speed()))
+        self._timer.start()
+
+    def _on_timer(self) -> None:
+        now = time.monotonic()
+        # After a hiccup, don't jump to catch up.
+        self.tick(min(0.05, now - self._last_tick), now - self._moving_since)
+        self._last_tick = now
+
+    def tick(self, elapsed: float, held_for: float) -> None:
+        """Move for `elapsed` seconds; the key has been down for `held_for`."""
+        ramp = min(1.0, held_for / RAMP_SECONDS)
+        self._move_by(elapsed * ramp * self._speed() * self.view.span / CROSSING_SECONDS)
+
+    def _move_by(self, frames: float) -> None:
+        low, high = self.selection.limits
+        sign = 1 if self._moving == "right" else -1
+        self._exact = max(low, min(high, self._exact + sign * frames))
+        self.selection.move_to(round(self._exact))
+        self.view.follow(self.selection.position)
+        self.update()
+
+    def _stop_moving(self) -> None:
+        self._moving = None
+        self._timer.stop()
+
+    def _finish_moving(self) -> None:
+        """The move key was let go: snap, unless K or I was in use."""
+        direction = 1 if self._moving == "right" else -1
+        self._stop_moving()
+        # Fingers rarely lift at the same instant, hence the short grace time.
+        recent = time.monotonic() - self._speed_key_at < SNAP_GRACE_SECONDS
+        if recent or self._is_held("slow") or self._is_held("fast"):
+            return
+        self.selection.move_to(snap(self.recording, self.selection.position,
+                                    direction, self.selection.limits))
+        self.view.follow(self.selection.position)
+
+    # ---- drawing ---------------------------------------------------------
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), BACKGROUND)
+        width, height = self.width(), self.height()
+        if self.selection is None:
+            painter.setPen(TEXT_DIM)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                             f"Reading the recording... {self._loaded_share:.0%}")
+            return
+        waves = QRectF(0, OVERVIEW_H + FLAGS_H, width,
+                       height - OVERVIEW_H - FLAGS_H - STATUS_H - HINTS_H)
+        self._draw_overview(painter, QRectF(0, 0, width, OVERVIEW_H))
+        self._draw_waves(painter, waves)
+        self._draw_markers(painter, waves)
+        self._draw_status(painter, QRectF(0, waves.bottom(), width, STATUS_H))
+        self._draw_hints(painter, QRectF(0, height - HINTS_H, width, HINTS_H))
+        if self.asking_reset:
+            self._draw_question(painter, waves)
+
+    def _x(self, position: float) -> float:
+        return (position - self.view.left) / self.view.span * self.width()
+
+    def _draw_overview(self, painter: QPainter, area: QRectF) -> None:
+        """The whole recording, with a frame around the visible part."""
+        painter.fillRect(area, BAR)
+        scale = area.width() / self.recording.length
+        self._draw_wave(painter, area, None, 0, self.recording.length,
+                        self.selection.start * scale, self.selection.end * scale)
+        if self.view.span < self.recording.length:
+            frame = QRectF(self.view.left * scale, 1.5,
+                           max(5.0, self.view.span * scale), area.height() - 3)
+            frame.moveRight(min(frame.right(), area.right() - 1))
+            painter.setPen(QPen(TEXT, 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(frame)
+
+    def _draw_waves(self, painter: QPainter, area: QRectF) -> None:
+        """One lane per channel."""
+        painter.fillRect(area, LANE)
+        start, end = self._x(self.selection.start), self._x(self.selection.end)
+        for outside in (QRectF(0, area.top(), start, area.height()),
+                        QRectF(end, area.top(), area.width() - end, area.height())):
+            if outside.width() > 0:
+                painter.fillRect(outside, SHADE)
+        height = area.height() / self.recording.channels
+        for channel in range(self.recording.channels):
+            lane = QRectF(0, area.top() + channel * height, area.width(), height)
+            painter.fillRect(QRectF(0, lane.center().y() - 0.5, lane.width(), 1), ZERO_LINE)
+            self._draw_wave(painter, lane, channel, self.view.left, self.view.span, start, end)
+            if self.recording.channels == 2:
+                painter.setPen(TEXT_DIM)
+                painter.drawText(QPointF(8, lane.top() + 17), "LR"[channel])
+
+    def _draw_wave(self, painter, area: QRectF, channel: int | None,
+                   left: float, span: float, start: float, end: float) -> None:
+        """Draw it twice: bright between x=start and x=end, dim outside."""
+        for x0, x1, colour in ((0, start, WAVE_OUTSIDE), (start, end, WAVE),
+                               (end, area.width(), WAVE_OUTSIDE)):
+            x0, x1 = max(0.0, x0), min(area.width(), x1)
+            if x1 <= x0:
+                continue
+            painter.save()
+            painter.setClipRect(QRectF(x0, area.top(), x1 - x0, area.height()))
+            painter.drawImage(area, self._picture(area, channel, left, span, colour))
+            painter.restore()
+        if channel is not None and area.width() / span >= 6:
+            self._draw_dots(painter, area, channel, left, span, start, end)
+
+    def _draw_dots(self, painter, area, channel, left, span, start, end) -> None:
+        """Zoomed in so far that each frame can be seen: mark them."""
+        first, step = int(left), area.width() / span
+        values = self.recording.samples(first, int(left + span) + 2)[:, channel]
+        middle, half = area.center().y(), area.height() / 2 * WAVE_HEIGHT
+        for i, value in enumerate(values.tolist()):
+            x = (first + i - left) * step
+            colour = WAVE if start <= x < end else WAVE_OUTSIDE
+            painter.setPen(QPen(colour, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPoint(QPointF(x, middle - max(-1.0, min(1.0, value)) * half))
+
+    def _picture(self, area, channel, left, span, colour) -> QImage:
+        """The waveform: one vertical bar per pixel, from lowest to highest value.
+
+        Moving a marker without scrolling redraws the same waveform, so the
+        last pictures are kept. (Qt could join the values with a line itself,
+        but that took up to a second for loud, noisy sounds.)
+        """
+        ratio = self.devicePixelRatioF()  # 2.0 on a "200%" screen
+        width, height = round(area.width() * ratio), max(1, round(area.height() * ratio))
+        key = (left, span, width, height)
+        if self._moving and ratio > 1 and self._pictures.get(channel, (None,))[0] != key:
+            # Scrolling on a very sharp screen: draw with fewer pixels to stay
+            # smooth. It gets sharp again when the marker stops.
+            ratio = 1.0
+            width, height = round(area.width()), max(1, round(area.height()))
+            key = (left, span, width, height)
+        if self._pictures.get(channel, (None,))[0] != key:
+            cover = self._cover(channel, left, span, width, height, ratio)
+            self._pictures[channel] = (key, cover, {})
+        _, cover, images = self._pictures[channel]
+        if colour.rgb() not in images:
+            # The colour at each of the 256 levels of cover, as Qt wants it:
+            # already multiplied by its own opacity.
+            level = np.arange(256, dtype=np.uint32)
+            shades = level << 24
+            for part, shift in ((colour.red(), 16), (colour.green(), 8), (colour.blue(), 0)):
+                shades = shades | (part * level // 255) << shift
+            # .copy(): the image must own its pixels, numpy frees its own.
+            images[colour.rgb()] = QImage(
+                shades[cover].tobytes(), width, height, width * 4,
+                QImage.Format.Format_ARGB32_Premultiplied).copy()
+        return images[colour.rgb()]
+
+    def _cover(self, channel, left, span, width, height, ratio) -> np.ndarray:
+        """How much of each pixel the waveform covers, 0 to 255 (smooth edges)."""
+        low, high = self.recording.columns(left, span, width)
+        if channel is None:  # the overview shows both channels together
+            low, high = low.min(axis=1), high.max(axis=1)
+        else:
+            low, high = low[:, channel], high[:, channel]
+            # Make each bar touch the next one, or steep waves show gaps.
+            low, high = (np.minimum(low, np.append(high[1:], high[-1])),
+                         np.maximum(high, np.append(low[1:], low[-1])))
+        middle, half = height / 2, height / 2 * WAVE_HEIGHT
+        thick = 0.8 * ratio  # half the thickness of the line in silence
+        top = (middle - np.clip(high, -1, 1) * half - thick).astype(np.float32)
+        bottom = (middle - np.clip(low, -1, 1) * half + thick).astype(np.float32)
+        rows = np.arange(height, dtype=np.float32)[:, None]
+        cover = np.minimum(rows + 1, bottom) - np.maximum(rows, top)
+        return (np.clip(cover, 0, 1) * 255).astype(np.uint8)
+
+    def _draw_markers(self, painter: QPainter, waves: QRectF) -> None:
+        markers = [("start", "Start", self.selection.start), ("end", "End", self.selection.end)]
+        markers.sort(key=lambda marker: marker[0] == self.selection.selected)  # selected on top
+        painter.setFont(self._font(12, bold=True))
+        for name, label, position in markers:
+            x = self._x(position)
+            if not -1 <= x <= self.width() + 1:
+                continue
+            selected = name == self.selection.selected
+            colour, thick = (SELECTED, 2.5) if selected else (UNSELECTED, 1.2)
+            line = min(max(0.0, x - thick / 2), self.width() - thick)
+            painter.fillRect(QRectF(line, waves.top() - FLAGS_H + 3, thick,
+                                    waves.height() + FLAGS_H - 3), colour)
+            # Flags sit outside the slice, or inside when there is no room.
+            wide = painter.fontMetrics().horizontalAdvance(label) + 14
+            flag_x = x - wide if name == "start" else x
+            if flag_x < 0:
+                flag_x = x
+            elif flag_x + wide > self.width():
+                flag_x = x - wide
+            flag = QRectF(flag_x, waves.top() - FLAGS_H + 3, wide, FLAGS_H - 5)
+            painter.setPen(QPen(colour, 1))
+            painter.setBrush(colour if selected else BACKGROUND)
+            painter.drawRect(flag)
+            painter.setPen(BACKGROUND if selected else colour)
+            painter.drawText(flag, Qt.AlignmentFlag.AlignCenter, label)
+
+    def _draw_status(self, painter: QPainter, area: QRectF) -> None:
+        rate, chosen = self.recording.rate, self.selection.selected
+        length = (self.selection.end - self.selection.start) / rate
+        parts = [("Start", clock(self.selection.start / rate), chosen == "start"),
+                 ("End", clock(self.selection.end / rate), chosen == "end"),
+                 ("Length", f"{length:.3f} s", False)]
+        x = 16.0
+        for label, value, selected in parts:
+            x = self._text(painter, x, area, label, SELECTED if selected else TEXT_DIM, 14, selected)
+            x = self._text(painter, x + 6, area, value, SELECTED if selected else TEXT, 14, selected)
+            x += 26
+        if self.recording.cut_short:
+            self._text(painter, x, area, "This file is damaged: its end is missing", SELECTED, 13)
+
+    def _draw_hints(self, painter: QPainter, area: QRectF) -> None:
+        painter.fillRect(area, BAR)
+        x = 16.0
+        for key, meaning in HINTS:
+            wide = QFontMetricsF(self._font(12, bold=True)).horizontalAdvance(key + meaning)
+            if x + wide + 5 > area.width():  # a narrow window: only whole hints
+                break
+            x = self._text(painter, x, area, key, TEXT, 12, bold=True)
+            x = self._text(painter, x + 5, area, meaning, TEXT_DIM, 12) + 18
+
+    def _draw_question(self, painter: QPainter, waves: QRectF) -> None:
+        box = QRectF(0, 0, 380, 112)
+        box.moveCenter(QPointF(self.width() / 2, max(60.0, waves.center().y())))
+        painter.setPen(QPen(QColor("#4a525c"), 1))
+        painter.setBrush(QColor("#262b31"))
+        painter.drawRoundedRect(box, 6, 6)
+        line = QRectF(box.left(), box.top() + 10, box.width(), 30)
+        x = box.left() + 22
+        self._text(painter, x, line, "Reset Start and End?", TEXT, 15, bold=True)
+        self._text(painter, x, line.translated(0, 30),
+                   "They go back to the two ends of the recording.", TEXT, 13)
+        line.translate(0, 60)
+        for key, meaning in (("K", "reset"), ("Esc", "keep them")):
+            x = self._text(painter, x, line, key, TEXT, 13, bold=True)
+            x = self._text(painter, x + 5, line, meaning, TEXT_DIM, 13) + 20
+
+    def _font(self, size: int, bold: bool = False) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(size)
+        font.setBold(bold)
+        return font
+
+    def _text(self, painter, x: float, area: QRectF, text: str, colour: QColor,
+              size: int, bold: bool = False) -> float:
+        """Write on one line, centred vertically in area. Return where it ends."""
+        painter.setFont(self._font(size, bold))
+        painter.setPen(colour)
+        wide = painter.fontMetrics().horizontalAdvance(text)
+        painter.drawText(QRectF(x, area.top(), wide + 2, area.height()),
+                         Qt.AlignmentFlag.AlignVCenter, text)
+        return x + wide

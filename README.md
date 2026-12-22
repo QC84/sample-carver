@@ -6,23 +6,51 @@ mouse: mark the start and end, listen to the loop, save with a name and tags.
 It is the companion of [scatch](https://github.com/QC84/sample-catcher), which
 records what your computer is playing.
 
-**Early days:** only `scarve --version` and `scarve --help` work so far.
-Marking and listening come next, then saving and tagging.
+**Early days:** you can open a recording and place Start and End. Listening
+comes next, then saving and tagging.
 
 ## Install (Debian 13)
 
 ```sh
-sudo apt install pipx
+sudo apt install pipx libxcb-cursor0   # the second one is only used on X11
 git clone https://github.com/QC84/sample-carver.git
 cd sample-carver
 pipx install .
 pipx ensurepath   # makes sure ~/.local/bin is on your PATH (reopen your terminal)
 ```
 
+The first install downloads about 100 MB, mostly Qt, which draws the window.
+
+## Use
+
+```sh
+scarve ~/Samples/scatch-20261222-000330.flac
+```
+
+A window opens with the waveform and two markers, Start and End. The selected
+one is orange. The strip at the top always shows the whole recording, with a
+frame around the part you are looking at.
+
+| Key | Action |
+|---|---|
+| `Tab` | Select the other marker |
+| `A` `D` or `←` `→` | Hold to move the selected marker |
+| `W` `S` or `↑` `↓` | Tap to zoom in or out around the selected marker |
+| `K` / `I` | Hold with the keys above to go slower / faster |
+| `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |
+| `Ctrl`+`Q` | Quit |
+
+- The further you zoom in, the more slowly the marker moves, so it always
+  crosses the window in about 4 seconds.
+- When you let go, the marker slides on to a nearby spot (up to 0.01 s away)
+  where both channels are close to zero, to avoid a click at the cut. With `K`
+  or `I` held, it stays exactly where you left it.
+- scarve opens FLAC and WAV files, mono or stereo, and never changes them.
+
 ## Run the tests
 
 ```sh
-make check     # lint (ruff) + unit tests (pytest), no sound card needed
+make check     # lint (ruff) + unit tests (pytest), no screen or sound card needed
 ```
 
 The first run creates a `.venv` folder and installs scarve into it with its
