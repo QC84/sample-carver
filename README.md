@@ -52,6 +52,8 @@ frame around the part you are looking at.
 
 - The further you zoom in, the more slowly the marker moves, so it always
   crosses the window in about 4 seconds.
+- Each channel has its own box, left (L) above right (R). The top and bottom edges
+  are the loudest level a file can hold: a wave that touches them is at the maximum.
 - While you move or zoom, the view follows: Start stays in the first third of the
   window and End in the last third, so you see the sound that matters. Near the
   ends of the recording, or fully zoomed out, the marker can go further.

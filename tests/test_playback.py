@@ -183,8 +183,46 @@ def test_the_cursor_follows_the_sound(prepare, pacat):
     player.stop()  # from here on, only this test says what was heard
     player._given = 10**6
     for seconds, frame in ((0, 15000), (0.1, 19800), (5000 / 48000, 10000), (0.25, 17000)):
-        player._heard = seconds, time.monotonic()
+        player._heard = seconds, time.monotonic() - seconds
         assert frame <= player.position < frame + 480  # it goes on by the clock
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Time that only goes by when the test says so."""
+    now = SimpleNamespace(time=1000.0)
+    monkeypatch.setattr(playback, "time", SimpleNamespace(
+        monotonic=lambda: now.time, sleep=time.sleep))
+    return now
+
+
+def test_uneven_reports_do_not_shake_the_cursor(prepare, clock):
+    # Measured with PipeWire: reports are up to 20 ms early or late.
+    player = Player(prepare(), 0, loop=True)  # there is no pacat here: only the clock
+    player._given = 10**9
+    random = np.random.default_rng(1)
+    steps, previous = [], 0
+    for picture in range(1, 600):
+        clock.time += 1 / 60
+        if picture % 3 == 0:
+            player._report(picture / 60 + random.uniform(-0.02, 0.02), clock.time)
+        steps.append(player.position - previous)
+        previous = player.position
+        if picture == 90:
+            steps.clear()  # the first second and a half may still adjust
+    in_time = [step % 96000 for step in steps]
+    assert min(in_time) > 650 and max(in_time) < 950  # a perfect step is 800 frames
+    assert previous == pytest.approx(599 * 800 % 96000, abs=480)  # and 10 ms at most off
+
+
+def test_a_stuck_sound_stops_the_cursor(prepare, clock):
+    player = Player(prepare(), 0, loop=False)
+    player._given = 10**9
+    player._report(0.5, clock.time)
+    clock.time += 5
+    assert player.position == 0.75 * 48000
+    player._report(0.6, clock.time)  # it goes on, much later: back to the right place
+    assert player.position == pytest.approx(0.6 * 48000, abs=1)
 
 
 def test_stops_at_once(prepare, pacat):
