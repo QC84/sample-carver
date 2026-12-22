@@ -27,6 +27,10 @@ The first install downloads about 100 MB, mostly Qt, which draws the window.
 scarve ~/Samples/scatch-20261222-000330.flac
 ```
 
+scarve first says how much RAM and CPU to expect and asks to continue. Add `-y`
+to skip the question. The window shows what it really uses, at the bottom right
+(100% CPU means one full core).
+
 A window opens with the waveform and two markers, Start and End. The selected
 one is orange. The strip at the top always shows the whole recording, with a
 frame around the part you are looking at.
@@ -35,16 +39,13 @@ frame around the part you are looking at.
 |---|---|
 | `Tab` | Select the other marker |
 | `A` `D` or `←` `→` | Hold to move the selected marker |
-| `W` `S` or `↑` `↓` | Tap to zoom in or out around the selected marker |
+| `W` `S` or `↑` `↓` | Tap for one step of zoom around the selected marker, hold to zoom smoothly |
 | `K` / `I` | Hold with the keys above to go slower / faster |
 | `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |
 | `Ctrl`+`Q` | Quit |
 
 - The further you zoom in, the more slowly the marker moves, so it always
   crosses the window in about 4 seconds.
-- When you let go, the marker slides on to a nearby spot (up to 0.01 s away)
-  where both channels are close to zero, to avoid a click at the cut. With `K`
-  or `I` held, it stays exactly where you left it.
 - scarve opens FLAC and WAV files, mono or stereo, and never changes them.
 
 ## Run the tests

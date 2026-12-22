@@ -1,6 +1,7 @@
 """Real key events on a real window, drawn in memory. Time is simulated:
 the tests stop the window's timer and call tick() themselves."""
 
+import re
 import time
 
 import numpy as np
@@ -10,7 +11,6 @@ from PySide6.QtGui import QFocusEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from scarve import window as window_module
 from scarve.recording import Recording
 from scarve.window import Window, clock
 
@@ -42,10 +42,11 @@ def open_window(app, make_file):
 
 
 def hold(window, key, seconds):
-    """Press a key and let `seconds` of movement go by, at full speed."""
+    """Press a key and let `seconds` go by, skipping the slow start of a move."""
     QTest.keyPress(window, key)
+    window._move_held = 1.0
     for _ in range(round(seconds * 50)):
-        window.tick(0.02, held_for=1.0)
+        window.tick(0.02)
 
 
 def test_holding_moves_and_speeds_differ(open_window):
@@ -86,20 +87,13 @@ def test_repeated_key_events_are_ignored(open_window):
     assert window._moving == "right"
 
 
-def test_letting_go_snaps_but_not_with_k_or_i(open_window, monkeypatch):
+def test_the_marker_stays_where_it_was_let_go(open_window):
     window = open_window()
-    monkeypatch.setattr(window_module, "snap", lambda rec, position, *_: position + 7)
     hold(window, Key.Key_D, 0.2)
     before = window.selection.start
-    QTest.keyRelease(window, Key.Key_D)
-    assert window.selection.start == before + 7
-
-    QTest.keyPress(window, Key.Key_K)
-    hold(window, Key.Key_D, 0.2)
-    before = window.selection.start
-    QTest.keyRelease(window, Key.Key_K)  # K first, D just after
     QTest.keyRelease(window, Key.Key_D)
     assert window.selection.start == before
+    assert not window._timer.isActive()
 
 
 def test_tab_switches_and_start_cannot_pass_end(open_window):
@@ -128,7 +122,7 @@ def test_losing_the_keyboard_stops_the_marker(open_window):
     assert window._moving is None and not window._timer.isActive() and not window._held
 
 
-def test_zoom_steps(open_window):
+def test_a_tap_zooms_one_step(open_window):
     window = open_window()
     QTest.keyPress(window, Key.Key_K)
     QTest.keyClick(window, Key.Key_W)
@@ -137,6 +131,72 @@ def test_zoom_steps(open_window):
     QTest.keyPress(window, Key.Key_I)
     QTest.keyClick(window, Key.Key_W)
     assert window.view.span == 96000 / 1.25 / 8
+
+
+def test_holding_zooms_once_pauses_then_zooms_smoothly(open_window):
+    window = open_window()
+    hold(window, Key.Key_W, 0.28)
+    assert window.view.span == 48000  # one step, then the pause
+    for _ in range(50):
+        window.tick(0.02)
+    after_a_second = window.view.span
+    assert 48000 / after_a_second == pytest.approx(2 ** 3, rel=0.1)
+    QTest.keyRelease(window, Key.Key_W)
+    assert window._zooming is None and not window._timer.isActive()
+    assert window.view.span == after_a_second
+    hold(window, Key.Key_S, 5)
+    assert window.view.span == 96000
+
+
+def test_k_and_i_change_the_zoom_speed_while_zooming(open_window):
+    window = open_window()
+    hold(window, Key.Key_W, 0.4)
+    ratios = {}
+    for name, key in (("slow", Key.Key_K), ("fast", Key.Key_I)):
+        QTest.keyPress(window, key)
+        before = window.view.span
+        for _ in range(10):
+            window.tick(0.02)
+        ratios[name] = before / window.view.span
+        QTest.keyRelease(window, key)
+    assert ratios["slow"] == pytest.approx(2 ** (0.75 * 0.2))
+    assert ratios["fast"] == pytest.approx(2 ** (8 * 0.2))
+
+
+def test_moving_and_zooming_at_the_same_time(open_window):
+    window = open_window()
+    hold(window, Key.Key_W, 0.4)
+    hold(window, Key.Key_D, 0.4)
+    assert window.selection.start > 0 and window.view.span < 48000
+    QTest.keyRelease(window, Key.Key_W)
+    span = window.view.span
+    window.tick(0.02)
+    assert window._moving == "right" and window.view.span == span
+    QTest.keyRelease(window, Key.Key_D)
+    assert not window._timer.isActive()
+
+
+def test_opposite_zoom_keys_the_last_one_wins(open_window):
+    window = open_window()
+    QTest.keyPress(window, Key.Key_W)
+    QTest.keyPress(window, Key.Key_S)
+    assert window._zooming == "zoom out"
+    QTest.keyRelease(window, Key.Key_S)  # W is still down
+    assert window._zooming == "zoom in"
+
+
+def test_losing_the_keyboard_stops_the_zoom(open_window):
+    window = open_window()
+    hold(window, Key.Key_W, 0.4)
+    QApplication.sendEvent(window, QFocusEvent(QEvent.Type.FocusOut))
+    assert window._zooming is None and not window._timer.isActive()
+
+
+def test_shows_cpu_and_ram(open_window):
+    window = open_window()
+    window._refresh_usage()
+    assert re.fullmatch(r"CPU \d+%   RAM \d+ MB", window._usage)
+    window.grab()
 
 
 @pytest.mark.parametrize("first, second", [(Key.Key_I, Key.Key_U), (Key.Key_U, Key.Key_I)])

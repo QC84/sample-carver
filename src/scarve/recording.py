@@ -33,6 +33,7 @@ class Recording:
         self._file = open_audio(path)
         self.rate: int = self._file.samplerate
         self.channels: int = self._file.channels
+        self.expected = self._file.frames  # what the file says; may be wrong
         self.length = 0           # in frames; counted by scan()
         self.cut_short = False    # the file ended before it said it would
         self._low = self._high = np.zeros((0, self.channels), np.float32)

@@ -26,12 +26,37 @@ def screen_problem() -> str | None:
     return None
 
 
+def confirm_usage(recording, yes: bool) -> bool:
+    """Say what scarve will use, and ask whether to go on."""
+    from .usage import available_ram, expected_ram, human
+    ram = human(expected_ram(recording.expected, recording.channels))
+    available = available_ram()
+    print(f"scarve will use about {ram} of RAM"
+          + (f" ({human(available)} available)." if available else "."))
+    print("CPU: almost none while nothing moves, up to one core while reading "
+          "the file, moving or zooming.")
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        # No one can answer (e.g. started from a script): refuse, don't hang.
+        print("Not a terminal: add -y to start without the question.")
+        return False
+    try:
+        answer = input("Continue? [Y/n] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):  # Ctrl+D or Ctrl+C: no answer, so no
+        print()
+        return False
+    return answer in ("", "y", "yes")
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="scarve",
         description="Carve tagged samples out of audio recordings, from the keyboard.",
         epilog="Early days: you can place Start and End, but not listen or save yet.")
     p.add_argument("file", type=Path, nargs="?", help="the FLAC or WAV recording to open")
+    p.add_argument("-y", "--yes", action="store_true",
+                   help="don't ask to confirm the CPU and RAM use")
     p.add_argument("--version", action="version", version=f"scarve {__version__}")
     args = p.parse_args(argv)
     if args.file is None:
@@ -47,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if problem := screen_problem():
         print(problem, file=sys.stderr)
+        return 1
+    if not confirm_usage(recording, args.yes):
         return 1
     return show(recording)
 
