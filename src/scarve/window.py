@@ -5,6 +5,7 @@ move or zoom key is down, a timer calls tick() about 60 times a second, and each
 call moves or zooms a little: that is what makes it smooth.
 """
 
+import math
 import time
 
 import numpy as np
@@ -24,6 +25,7 @@ ZOOM, ZOOM_SLOW, ZOOM_FAST = 2.0, 1.25, 8.0  # what one tap of W or S does
 ZOOM_PAUSE_SECONDS = 0.3  # keep it down this long and it zooms smoothly...
 # ...at this speed: 3 means that in one second it doubles 3 times (8 times closer)
 ZOOM_RATE, ZOOM_RATE_SLOW, ZOOM_RATE_FAST = 3.0, 0.75, 8.0
+SETTLE_SECONDS = 0.12  # the view slides to the marker's zone in about 3 times this
 TICK_MS = 16
 USAGE_MS = 1000  # how often the CPU and RAM figures change
 
@@ -89,6 +91,7 @@ class Window(QWidget):
         self._moving: str | None = None  # "left" or "right"
         self._zooming: str | None = None  # "zoom in" or "zoom out"
         self._move_held = self._zoom_held = 0.0  # for how long, in seconds
+        self._slack = 0.0  # how far outside its zone the marker may still be
         self._last_tick = 0.0
         self._exact = 0.0                # position, with the part under one frame
         self._pictures: dict = {}        # waveforms already drawn, see _picture
@@ -169,7 +172,10 @@ class Window(QWidget):
         elif action == "switch":
             self._moving = None
             self.selection.switch()
-            self.view.show(self.selection.position)
+            self._slack = 0.0
+            self.view.show(self.selection.position, self.selection.selected)
+            if self._zooming:  # still held: carry on from here, without a jump
+                self._keep_place()
         self.update()
 
     def keyReleaseEvent(self, event) -> None:
@@ -186,8 +192,7 @@ class Window(QWidget):
             self._zooming = None
             if self._is_held(other):
                 self._start_zooming(other)
-        if not self._moving and not self._zooming:
-            self._timer.stop()
+        self._stop_timer_if_done()
         self.update()
 
     def focusOutEvent(self, event) -> None:
@@ -214,6 +219,7 @@ class Window(QWidget):
     def _start_moving(self, direction: str) -> None:
         self._moving = direction
         self._move_held = 0.0
+        self._keep_place()
         self._exact = float(self.selection.position)
         # Move at once by one pixel (at least one frame), so a tap does something.
         pixel = self.view.span / max(1, self.width())
@@ -223,6 +229,7 @@ class Window(QWidget):
     def _start_zooming(self, direction: str) -> None:
         self._zooming = direction
         self._zoom_held = 0.0
+        self._keep_place()
         self._zoom_by(self._pick(ZOOM, ZOOM_SLOW, ZOOM_FAST))
         self._start_timer()
 
@@ -238,7 +245,12 @@ class Window(QWidget):
         self._last_tick = now
 
     def tick(self, elapsed: float) -> None:
-        """Move and zoom by as much as `elapsed` seconds call for."""
+        """Move, zoom and scroll by as much as `elapsed` seconds call for."""
+        if not self._busy():
+            return
+        self._slack *= math.exp(-elapsed / SETTLE_SECONDS)
+        if self._slack < 0.001:
+            self._slack = 0.0
         if self._zooming:
             self._zoom_held += elapsed
             if self._zoom_held > ZOOM_PAUSE_SECONDS:
@@ -248,23 +260,42 @@ class Window(QWidget):
             self._move_held += elapsed
             ramp = min(1.0, self._move_held / RAMP_SECONDS)
             self._move_by(elapsed * ramp * self._speed() * self.view.span / CROSSING_SECONDS)
+        self._follow()  # even if the key was let go, until the view has settled
+        self._stop_timer_if_done()
+
+    def _keep_place(self) -> None:
+        """Avoid a jump when a key goes down while the marker is out of its zone
+        (after Tab, for example): allow it there, then less and less in tick()."""
+        self._slack = max(self._slack, self.view.misplaced(
+            self.selection.position, self.selection.selected))
+
+    def _follow(self) -> None:
+        self.view.follow(self.selection.position, self.selection.selected, self._slack)
+        self.update()
+
+    def _stop_timer_if_done(self) -> None:
+        if not self._busy():
+            self._timer.stop()
+
+    def _busy(self) -> bool:
+        return bool(self._moving or self._zooming or self._slack)
 
     def _zoom_by(self, factor: float) -> None:
         if self._zooming == "zoom out":
             factor = 1 / factor
         self.view.zoom(factor, self.selection.position)
-        self.update()
+        self._follow()
 
     def _move_by(self, frames: float) -> None:
         low, high = self.selection.limits
         sign = 1 if self._moving == "right" else -1
         self._exact = max(low, min(high, self._exact + sign * frames))
         self.selection.move_to(round(self._exact))
-        self.view.follow(self.selection.position)
-        self.update()
+        self._follow()
 
     def _stop(self) -> None:
         self._moving = self._zooming = None
+        self._slack = 0.0
         self._timer.stop()
 
     # ---- drawing ---------------------------------------------------------
@@ -360,7 +391,7 @@ class Window(QWidget):
         ratio = self.devicePixelRatioF()  # 2.0 on a "200%" screen
         width, height = round(area.width() * ratio), max(1, round(area.height() * ratio))
         key = (left, span, width, height)
-        if (self._moving or self._zooming) and ratio > 1 and self._pictures.get(channel, (None,))[0] != key:
+        if self._busy() and ratio > 1 and self._pictures.get(channel, (None,))[0] != key:
             # Scrolling or zooming on a very sharp screen: draw with fewer pixels
             # to stay smooth. It gets sharp again when the movement stops.
             ratio = 1.0

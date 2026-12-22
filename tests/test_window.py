@@ -92,6 +92,7 @@ def test_the_marker_stays_where_it_was_let_go(open_window):
     hold(window, Key.Key_D, 0.2)
     before = window.selection.start
     QTest.keyRelease(window, Key.Key_D)
+    settle(window)
     assert window.selection.start == before
     assert not window._timer.isActive()
 
@@ -120,6 +121,76 @@ def test_losing_the_keyboard_stops_the_marker(open_window):
     hold(window, Key.Key_D, 0.1)
     QApplication.sendEvent(window, QFocusEvent(QEvent.Type.FocusOut))
     assert window._moving is None and not window._timer.isActive() and not window._held
+
+
+def settle(window):
+    """Let the view finish sliding."""
+    for _ in range(60):
+        window.tick(0.02)
+
+
+def share(window):
+    return window.view.share(window.selection.position)
+
+
+def test_start_stays_in_the_first_third_while_moving(open_window):
+    window = open_window()
+    for _ in range(3):
+        QTest.keyClick(window, Key.Key_W)
+    hold(window, Key.Key_D, 3)
+    assert window.view.left > 0  # it did scroll
+    assert share(window) == pytest.approx(1 / 3, abs=0.001)
+
+
+def test_zooming_brings_the_marker_to_its_third(open_window):
+    window = open_window()
+    window.selection.move_to(60000)  # at 62% of the window, fully zoomed out
+    hold(window, Key.Key_W, 1)
+    assert share(window) == pytest.approx(1 / 3, abs=0.001)
+    QTest.keyRelease(window, Key.Key_W)
+    QTest.keyClick(window, Key.Key_Tab)
+    hold(window, Key.Key_A, 3)
+    assert share(window) >= 2 / 3 - 0.001
+
+
+def test_tab_keeps_the_picture_still_if_the_marker_is_visible(open_window):
+    window = open_window()
+    window.selection.start, window.selection.end = 40000, 42000
+    window.view.zoom(8, around=40000)
+    window.view.follow(40000, "start")
+    assert share(window) == pytest.approx(1 / 3)
+    before = window.view.left
+    QTest.keyClick(window, Key.Key_Tab)  # End is visible, near the middle
+    settle(window)
+    assert window.view.left == before
+    # A tap moves the marker a little, and the view slides over without a jump.
+    old = share(window)
+    QTest.keyClick(window, Key.Key_D)
+    assert share(window) == pytest.approx(old, abs=0.01)
+    assert window._timer.isActive()  # still sliding, although the key is up
+    settle(window)
+    assert share(window) == pytest.approx(2 / 3, abs=0.001)
+    assert not window._timer.isActive()
+
+
+def test_tab_while_zooming_does_not_jump(open_window):
+    window = open_window()
+    window.selection.start, window.selection.end = 40000, 41000
+    window.view.zoom(8, around=40000)
+    window.view.follow(40000, "start")
+    hold(window, Key.Key_W, 0.1)
+    old = window.view.share(41000)
+    QTest.keyClick(window, Key.Key_Tab)
+    window.tick(0.01)
+    assert share(window) == pytest.approx(old, abs=0.03)
+
+
+def test_tab_goes_to_a_marker_out_of_sight(open_window):
+    window = open_window()
+    window.selection.start, window.selection.end = 10000, 80000
+    window.view.zoom(16, around=10000)
+    QTest.keyClick(window, Key.Key_Tab)
+    assert 2 / 3 - 0.001 <= share(window) <= 0.901
 
 
 def test_a_tap_zooms_one_step(open_window):
@@ -173,6 +244,7 @@ def test_moving_and_zooming_at_the_same_time(open_window):
     window.tick(0.02)
     assert window._moving == "right" and window.view.span == span
     QTest.keyRelease(window, Key.Key_D)
+    settle(window)
     assert not window._timer.isActive()
 
 

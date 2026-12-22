@@ -46,6 +46,9 @@ frame around the part you are looking at.
 
 - The further you zoom in, the more slowly the marker moves, so it always
   crosses the window in about 4 seconds.
+- While you move or zoom, the view follows: Start stays in the first third of the
+  window and End in the last third, so you see the sound that matters. Near the
+  ends of the recording, or fully zoomed out, the marker can go further.
 - scarve opens FLAC and WAV files, mono or stereo, and never changes them.
 
 ## Run the tests
