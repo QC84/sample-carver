@@ -6,8 +6,8 @@ mouse: mark the start and end, listen to the loop, save with a name and tags.
 It is the companion of [scatch](https://github.com/QC84/sample-catcher), which
 records what your computer is playing.
 
-**Early days:** you can open a recording, place Start and End, and listen.
-Saving and tagging come next.
+**Early days:** you can place Start and End, listen, save and tag. Finding
+samples by tag comes next.
 
 ## Install (Debian 13)
 
@@ -25,8 +25,10 @@ The first install downloads about 100 MB, mostly Qt, which draws the window.
 ## Use
 
 ```sh
-scarve ~/Samples/scatch-20261222-000330.flac
+scarve ~/Samples/scatch-20261222-000330.flac --dir ~/Samples/library
 ```
+
+`--dir` is the folder your samples go to. It is created if it doesn't exist.
 
 scarve first says how much RAM and CPU to expect and asks to continue. Add `-y`
 to skip the question. The window shows what it really uses, at the bottom right
@@ -47,6 +49,7 @@ frame around the part you are looking at.
 | `Ctrl`+`Space` | Play the last 2 seconds, once |
 | `L` | Turn loop mode on or off, also while playing |
 | `Esc` | Stop playing |
+| `Enter` | Save the sample: asks for a name and tags |
 | `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |
 | `Ctrl`+`Q` | Quit |
 
@@ -65,6 +68,24 @@ frame around the part you are looking at.
   disappears by itself when scarve quits, even after a crash.
 - scatch records what the computer plays, so also what you play in scarve.
 - scarve opens FLAC and WAV files, mono or stereo, and never changes them.
+
+### Saving and tags
+
+`Enter` opens a panel with a name already filled in: type to replace it, or press
+`Enter` again to save at once. Separate tags with commas. scarve suggests the tags
+you have already used in that folder: `Tab` completes the one you are typing, so
+that you don't end up with `drum`, `drums` and `Drumz`.
+
+A sample called `dusty break` with the tags `drums` and `lofi` becomes
+`dusty-break_drums_lofi.flac`, so any file manager can find it by tag. It is a
+24-bit FLAC with exactly the sound you heard. The same information is inside the
+file: the name as title, the tags as genre, and the recording and position as
+comment.
+
+- An existing file is never overwritten: the new one gets `-2` at the end.
+- scarve reads each sample again after writing it, and only then gives it its
+  name. If something goes wrong, it says why, and what you typed is still there.
+- If you quit while a sample is being saved, scarve finishes it first.
 
 ## Run the tests
 

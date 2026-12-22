@@ -1,0 +1,168 @@
+import errno
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from scarve import library
+from scarve.library import (
+    KnownTags,
+    Saver,
+    default_name,
+    file_stem,
+    remove_leftovers,
+    split_tags,
+)
+from scarve.playback import Prepared
+from scarve.recording import Recording
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    path = tmp_path / "library"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def save(make_file, folder):
+    sounds = []
+
+    def save_(name="kick", tags=(), start=1000, end=50000, path=None):
+        recording = Recording(path or make_file())
+        recording.scan()
+        sounds.append(Prepared(recording, start, end))
+        saver = Saver(sounds[-1], folder, name, list(tags))
+        saver.wait()
+        return saver
+    yield save_
+    for sound in sounds:
+        sound.close()
+
+
+def names(folder):
+    return sorted(path.name for path in folder.iterdir())
+
+
+def test_the_sample_is_exactly_the_slice(save, make_file):
+    noise = np.random.default_rng(1).integers(-2**23, 2**23, (60000, 2), dtype=np.int32) << 8
+    path = make_file("noise.flac", noise)
+    saver = save("Dusty Break", ["drums", "lo fi"], 1000, 50000, path)
+    assert saver.error is None and saver.path.name == "Dusty-Break_drums_lo-fi.flac"
+    data, rate = sf.read(saver.path, dtype="int32")
+    assert rate == 48000 and np.array_equal(data, noise[1000:50000])
+    with sf.SoundFile(saver.path) as file:
+        assert (file.subtype, file.title, file.genre) == ("PCM_24", "Dusty Break", "drums; lo fi")
+        assert file.comment == "From noise.flac, 0:00.021 to 0:01.042"
+
+
+def test_mono_stays_mono(save, make_file):
+    saver = save(path=make_file("mono.wav", np.zeros(60000)))
+    assert sf.info(saver.path).channels == 1
+
+
+def test_nothing_is_ever_overwritten(save, folder):
+    (folder / "kick.flac").write_text("precious")
+    assert save().path.name == "kick-2.flac"
+    assert save().path.name == "kick-3.flac"
+    assert (folder / "kick.flac").read_text() == "precious"
+
+
+@pytest.mark.parametrize("name, stem", [
+    ("a/b", "a-b"), ("../../etc", "etc"), (".hidden", "hidden"), ("été 🥁", "été-🥁"),
+    ('w:h?a*t"<>|\\', "w-h-a-t"), ("...", "sample"), ("line\nbreak", "line-break")])
+def test_any_name_makes_a_usable_file_name(name, stem):
+    assert file_stem(name, []) == stem
+
+
+def test_a_very_long_name_is_cut(save):
+    saver = save("é" * 300, ["drums"])
+    assert saver.path.name == "é" * 100 + ".flac"
+
+
+def test_split_tags():
+    assert split_tags(" Drums, lo   fi,,DRUMS;kick, ") == ["drums", "lo fi", "kick"]
+    assert split_tags(" ") == []
+
+
+def test_default_name():
+    assert default_name(Path("/x/scatch-1.flac"), 73.9) == "scatch-1-1m13s"
+
+
+def test_suggests_the_tags_of_the_samples_already_saved(save, folder, make_file):
+    save("a", ["drums", "dusty"])
+    save("b", ["dusty"])
+    make_file("library/other.flac")  # not made by scarve
+    (folder / "broken.flac").write_text("not sound")
+    known = KnownTags(folder)
+    known._thread.join()
+    assert known.suggest("") == ["dusty", "drums"]  # most used first
+    assert known.suggest("D") == ["dusty", "drums"]
+    assert known.suggest("dr") == ["drums"]
+    assert known.suggest("drums") == []
+    assert known.suggest("dusty, d") == ["drums"]  # not twice
+    known.add(["dry"])
+    assert known.suggest("dr") == ["drums", "dry"]
+
+
+# ---- when saving goes wrong ------------------------------------------------
+
+def test_a_file_cut_by_a_full_disk_is_noticed(save, folder, monkeypatch):
+    write = Saver._write
+
+    def cut(self, path):
+        write(self, path)
+        os.truncate(path, path.stat().st_size // 2)
+    monkeypatch.setattr(Saver, "_write", cut)
+    saver = save()
+    assert saver.path is None and "couldn't be written" in saver.error
+    assert names(folder) == []
+
+    def fill(self, path):
+        cut(self, path)
+        monkeypatch.setattr(library.shutil, "disk_usage",
+                            lambda path: type("Usage", (), {"free": 0})())
+    monkeypatch.setattr(Saver, "_write", fill)
+    assert "enough free space" in save().error
+
+
+def test_a_folder_that_is_gone_or_read_only_is_explained(save, folder, monkeypatch):
+    folder.rmdir()
+    assert "doesn't exist any more" in save().error
+    folder.mkdir()
+
+    def refuse(self, path):
+        raise OSError(errno.EROFS, "Read-only file system")
+    monkeypatch.setattr(Saver, "_write", refuse)
+    assert "isn't allowed to write" in save().error
+    assert names(folder) == []
+
+
+def test_a_name_taken_for_nothing_is_given_back(save, folder, monkeypatch):
+    def fail(self, target):
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(Path, "replace", fail)
+    assert save().error
+    assert names(folder) == []
+
+
+def test_cancelling_leaves_nothing(make_file, folder, monkeypatch):
+    recording = Recording(make_file())
+    recording.scan()
+    sound = Prepared(recording, 0, 50000)
+    monkeypatch.setattr(Saver, "_check", lambda self, path: self._cancelled.wait(5))
+    saver = Saver(sound, folder, "kick", [])
+    saver.cancel()
+    assert saver.finished and saver.path is None and saver.error is None
+    assert names(folder) == []
+    sound.close()
+
+
+def test_leftovers_of_a_killed_scarve_are_removed(folder):
+    for name in (f".scarve-{os.getpid()}.flac", ".scarve-99999999.flac", "kick.flac"):
+        (folder / name).touch()
+    remove_leftovers(folder)
+    assert names(folder) == [f".scarve-{os.getpid()}.flac", "kick.flac"]

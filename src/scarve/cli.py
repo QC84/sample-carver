@@ -56,8 +56,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="scarve",
         description="Carve tagged samples out of audio recordings, from the keyboard.",
-        epilog="Early days: you can place Start and End, and listen, but not save yet.")
+        epilog="Example: scarve recording.flac --dir ~/Samples/library")
     p.add_argument("file", type=Path, nargs="?", help="the FLAC or WAV recording to open")
+    p.add_argument("--dir", type=Path, metavar="FOLDER",
+                   help="where to save the samples (required)")
     p.add_argument("-y", "--yes", action="store_true",
                    help="don't ask to confirm the CPU and RAM use")
     p.add_argument("--version", action="version", version=f"scarve {__version__}")
@@ -65,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.file is None:
         p.print_help()
         return 0
+    if args.dir is None:
+        p.error("say where to save the samples, for example --dir ~/Samples/library")
 
     # Imported here so that --version and --help stay instant.
     from .recording import Recording, RecordingError
@@ -76,12 +80,28 @@ def main(argv: list[str] | None = None) -> int:
     if problem := screen_problem():
         print(problem, file=sys.stderr)
         return 1
+    folder = args.dir.expanduser().absolute()
+    if folder.exists() and not folder.is_dir():
+        print(f"This isn't a folder: {folder}", file=sys.stderr)
+        return 1
+    print(f"Samples will be saved in {folder}"
+          + ("" if folder.exists() else " (it doesn't exist yet: scarve will create it)"))
     if not confirm_usage(recording, args.yes):
         return 1
-    return show(recording)
+    from .library import remove_leftovers
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        remove_leftovers(folder)
+    except OSError as exc:
+        print(f"This folder can't be used: {folder}\n{exc.strerror}", file=sys.stderr)
+        return 1
+    if not os.access(folder, os.W_OK | os.X_OK):
+        print(f"scarve isn't allowed to write in this folder: {folder}", file=sys.stderr)
+        return 1
+    return show(recording, folder)
 
 
-def show(recording) -> int:
+def show(recording, folder: Path) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .window import Window
@@ -91,7 +111,7 @@ def show(recording) -> int:
     app = QApplication.instance() or QApplication(["scarve"])
     app.setApplicationName("scarve")
     app.setDesktopFileName("scarve")
-    window = Window(recording)
+    window = Window(recording, folder)
     window.show()
     app.exec()  # returns once the window is closed
     if window.error:

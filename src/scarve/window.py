@@ -7,12 +7,15 @@ new picture, and each call moves or zooms a little: that is what makes it smooth
 
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from .library import KnownTags, Saver, clock, default_name
+from .panel import SavePanel
 from .playback import Player, Prepared
 from .recording import Recording, RecordingError
 from .selection import Selection, View
@@ -30,7 +33,8 @@ SLIDE_SECONDS = 0.7  # how long the view takes to slide to the marker's zone
 MAX_PICTURES = 144   # per second, even if the screen can show more
 USAGE_MS = 1000  # how often the CPU and RAM figures change
 LAST_SECONDS = 2.0  # what Ctrl+Space plays
-NOTICE_MS, ERROR_MS = 2500, 8000  # how long a message stays
+NOTICE_MS, ERROR_MS, SAVED_MS = 2500, 8000, 6000  # how long a message stays
+SAVE_MS = 50     # how often the progress of a save is shown
 
 KEYS = {
     Qt.Key.Key_A: "left", Qt.Key.Key_Left: "left",
@@ -40,9 +44,11 @@ KEYS = {
     Qt.Key.Key_K: "slow", Qt.Key.Key_I: "fast", Qt.Key.Key_U: "reset",
     Qt.Key.Key_Tab: "switch", Qt.Key.Key_Backtab: "switch",
     Qt.Key.Key_Escape: "cancel", Qt.Key.Key_Space: "play", Qt.Key.Key_L: "loop",
+    Qt.Key.Key_Return: "save", Qt.Key.Key_Enter: "save",
 }
 HINTS = [("Tab", "other marker"), ("A D", "move"), ("W S", "zoom"),
-         ("Space", "play"), ("L", "loop"), ("K I", "slow, fast"), ("I+U", "reset"),
+         ("Space", "play"), ("Enter", "save"), ("L", "loop"), ("K I", "slow, fast"),
+         ("I+U", "reset"),
          ("Ctrl+Q", "quit")]
 HINTS_PLAYING = [("Space", "stop"), ("L", "loop"), ("Tab", "other marker"), ("W S", "zoom"),
                  ("K I", "slow, fast"), ("Ctrl+Q", "quit")]
@@ -58,12 +64,6 @@ CURSOR, BOX, BOX_EDGE = QColor("#ffffff"), QColor("#262b31"), QColor("#4a525c")
 LANE_GAP = 6  # between the boxes of the two channels
 COVER_STEPS = 16  # shades between "outside the wave" and "inside", for smooth edges
 OVERVIEW_H, FLAGS_H, STATUS_H, HINTS_H = 40, 24, 42, 32
-
-
-def clock(seconds: float) -> str:
-    """72.5 -> "1:12.500"."""
-    ms = round(seconds * 1000)
-    return f"{ms // 60000}:{ms // 1000 % 60:02}.{ms % 1000:03}"
 
 
 class Loader(QThread):
@@ -88,8 +88,9 @@ class Loader(QThread):
 
 
 class Window(QWidget):
-    def __init__(self, recording: Recording) -> None:
+    def __init__(self, recording: Recording, folder: Path) -> None:
         super().__init__()
+        self.folder = folder  # where samples go
         self.recording = recording
         self.selection: Selection | None = None  # None until the file is read
         self.view: View | None = None
@@ -111,6 +112,7 @@ class Window(QWidget):
         self._player: Player | None = None      # only while playing
         # Asked for, but the slice isn't ready yet: (first frame, loop allowed, since when)
         self._waiting: tuple[int, bool, float] | None = None
+        self._saver: Saver | None = None  # only while saving
         self._notice = ""
 
         self.setWindowTitle(f"{recording.path.name} - scarve")
@@ -128,6 +130,12 @@ class Window(QWidget):
         self._play_timer.timeout.connect(self._follow_playback)
         self._notice_timer = QTimer(self, singleShot=True)
         self._notice_timer.timeout.connect(self._clear_notice)
+        self._save_timer = QTimer(self, interval=SAVE_MS)
+        self._save_timer.timeout.connect(self._follow_saving)
+        self._known_tags = KnownTags(folder)
+        self.panel = SavePanel(self, self._known_tags)
+        self.panel.submitted.connect(self._save)
+        self.panel.cancelled.connect(self._cancel_saving)
         self.loader = Loader(recording, self)
         self.loader.progress.connect(self._on_progress)
         self.loader.failed.connect(self._on_failed)
@@ -153,6 +161,10 @@ class Window(QWidget):
         self._timer.stop()
         self._usage_timer.stop()
         self._stop_playing()
+        if self._saver:  # finish it: they asked for it before quitting
+            self.hide()
+            self._saver.wait()
+            self._follow_saving()
         if self._prepared:
             self._prepared.close()
             self._prepared = None
@@ -179,6 +191,8 @@ class Window(QWidget):
                 self.close()
             if action != "play":
                 return
+        if self.panel.isVisible():  # keys its fields had no use for
+            return
         if action is None or self.selection is None:
             return
         self._held.add(event.key())
@@ -198,6 +212,8 @@ class Window(QWidget):
             self._stop_playing()
         elif action == "play":
             self._play(event.modifiers())
+        elif action == "save":
+            self._ask_name()
         elif self.playing and (action in ("left", "right") or (
                 self._is_held("fast") and self._is_held("reset"))):
             self._say("Playing: Space or Esc to stop" if self._player
@@ -242,6 +258,15 @@ class Window(QWidget):
         self._stop()
         super().focusOutEvent(event)
 
+    def focusInEvent(self, event) -> None:
+        if self.panel.isVisible():  # a click beside the panel: keep typing in it
+            self.panel.name.setFocus()
+        super().focusInEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        self.panel.place()
+        super().resizeEvent(event)
+
     def _is_held(self, action: str) -> bool:
         return any(KEYS.get(key) == action for key in self._held)
 
@@ -268,15 +293,20 @@ class Window(QWidget):
             origin = self.cursor
         self._moving = None
         self._clear_notice()
-        old = self._prepared
-        if not old or old.error or (old.start, old.end) != (start, end):
-            if old:
-                old.close()  # first, to free its disk space
-            self._prepared = Prepared(self.recording, start, end)
+        self._prepare()
         self.cursor = origin
         self._waiting = origin, can_loop, time.monotonic()
         self._play_timer.start(self._picture_ms())
         self._follow_playback()
+
+    def _prepare(self) -> Prepared:
+        """The sound between the markers, prepared again only if they moved."""
+        old, wanted = self._prepared, (self.selection.start, self.selection.end)
+        if not old or old.error or (old.start, old.end) != wanted:
+            if old:
+                old.close()  # first, to free its disk space
+            self._prepared = Prepared(self.recording, *wanted)
+        return self._prepared
 
     def _follow_playback(self) -> None:
         """Called for every new picture: see how the sound is doing."""
@@ -331,6 +361,59 @@ class Window(QWidget):
     def _clear_notice(self) -> None:
         self._notice = ""
         self._notice_timer.stop()
+        self.update()
+
+    # ---- saving ------------------------------------------------------------
+
+    def _ask_name(self) -> None:
+        self._stop_playing()
+        self._stop()
+        self._held.clear()
+        start, rate = self.selection.start, self.recording.rate
+        self.panel.open(f"Save this sample ({(self.selection.end - start) / rate:.3f} s)",
+                        default_name(self.recording.path, start / rate))
+
+    def _save(self, name: str, tags: list) -> None:
+        if not name:  # everything was deleted: same as not touching it
+            name = default_name(self.recording.path,
+                                self.selection.start / self.recording.rate)
+        self._saver = Saver(self._prepare(), self.folder, name, tags)
+        self.panel.saving(0)
+        self._save_timer.start()
+
+    def _follow_saving(self) -> None:
+        saver = self._saver
+        if not saver.finished:
+            self.panel.saving(saver.progress)
+            return
+        self._save_timer.stop()
+        self._saver = None
+        if saver.error:
+            self.panel.ready(saver.error)
+            if saver.detail:
+                print(saver.detail, file=sys.stderr)
+            if not self.isVisible():  # quitting: the terminal is all that is left
+                print(f"The sample wasn't saved. {saver.error}", file=sys.stderr)
+            return
+        self._known_tags.add(saver.tags)
+        self._close_panel()
+        self._say(f"Saved: {saver.path.name}", SAVED_MS)
+
+    def _cancel_saving(self) -> None:
+        if not self._saver:
+            self._close_panel()
+            return
+        self._saver.cancel()
+        if self._saver.path:  # too late, it was just done
+            self._follow_saving()
+            return
+        self._save_timer.stop()
+        self._saver = None
+        self.panel.ready()  # what was typed is still there
+
+    def _close_panel(self) -> None:
+        self.panel.hide()
+        self.setFocus()
         self.update()
 
     # ---- moving the selected marker, and zooming ---------------------------
