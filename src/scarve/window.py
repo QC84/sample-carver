@@ -191,10 +191,12 @@ class Window(QWidget):
     def keyPressEvent(self, event) -> None:
         if event.isAutoRepeat():  # a held key "types" again and again
             return
-        if self._recap:  # read: this key hides it, and does its usual work too
+        action = KEYS.get(event.key())
+        if self._recap:  # read: this key hides it, and does its usual work too...
             self._recap = []
             self.update()
-        action = KEYS.get(event.key())
+            if action == "save":  # ...except Enter, or it would open the panel again
+                return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.key() == Qt.Key.Key_Q:
                 self.close()
@@ -415,6 +417,8 @@ class Window(QWidget):
             print(saver.detail, file=sys.stderr)
             note = "this disk can't hold the tag folders, the sample is only in \"all\""
             self._recap.append(("Note", note))
+        for tag in saver.blocked:
+            self._recap.append(("Note", f'no folder for "{tag}": a file has that name'))
 
     def _cancel_saving(self) -> None:
         if not self._saver:
@@ -671,6 +675,8 @@ class Window(QWidget):
         Heights are counted in steps, as small whole numbers: 4 times faster
         than decimal ones, and this runs for every picture while scrolling.
         """
+        # int16 stops at 32767, which a window over 2000 pixels tall can exceed.
+        whole = np.int16 if height < 2000 else np.int32
         low, high = self.recording.columns(left, span, width)
         if channel is None:  # the overview shows both channels together
             low, high = low.min(axis=1), high.max(axis=1)
@@ -683,8 +689,8 @@ class Window(QWidget):
         thick = 0.8 * ratio  # half the thickness of the line in silence
         top = (middle - np.clip(high, -1, 1) * half - thick) * COVER_STEPS
         bottom = (middle - np.clip(low, -1, 1) * half + thick) * COVER_STEPS
-        top, bottom = top.astype(np.int16), bottom.astype(np.int16)
-        rows = (np.arange(height, dtype=np.int16) * COVER_STEPS)[:, None]
+        top, bottom = top.astype(whole), bottom.astype(whole)
+        rows = (np.arange(height, dtype=whole) * COVER_STEPS)[:, None]
         cover = np.minimum(rows + COVER_STEPS, bottom)
         cover -= np.maximum(rows, top)
         return np.maximum(cover, 0, out=cover).astype(np.uint8)

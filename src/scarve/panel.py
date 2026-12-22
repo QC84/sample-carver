@@ -5,7 +5,7 @@ import re
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QLineEdit, QWidget
 
-from .library import KnownTags, typed_tags
+from .library import KnownTags, typed_tags, without_separators
 
 STYLE = """
 SavePanel { background: #262b31; border: 1px solid #4a525c; border-radius: 6px; }
@@ -56,10 +56,11 @@ class TagField(QFrame):
         self._rebuild()
 
     def _typed(self, text: str) -> None:
-        *finished, rest = re.split(r"[,;\s]", text)
-        if finished:  # a space or a comma was typed, or several tags were pasted
+        *finished, rest = re.split(r"\s", without_separators(text))
+        if rest != text:  # a space or a comma was typed, or several tags were pasted
             self.edit.setText(rest)  # calls this again, with nothing to split
-            self.add(typed_tags(" ".join(finished)))
+            if finished:
+                self.add(typed_tags(" ".join(finished)))
         else:
             self.changed.emit()
 
@@ -179,7 +180,8 @@ class SavePanel(QFrame):
         if parts:
             parts.insert(0, "<b>Tab</b>" if typing else "Used before:")
         elif typing:
-            parts = ["<b>Space</b> or <b>,</b> &nbsp;new tag"]
+            known = self._known.has(self.tags.text())
+            parts = ["<b>Space</b> &nbsp;" + ("tag used before" if known else "new tag")]
         self._hint.setText(" &nbsp;".join(parts) or " ")
         if self.isVisible():
             self.place()  # the tags may need one line more, or less
@@ -201,7 +203,8 @@ class SavePanel(QFrame):
             return False
         key = event.key()
         if key == Qt.Key.Key_Escape:
-            self.cancelled.emit()
+            if not event.isAutoRepeat():  # held: stop the save, but keep the panel
+                self.cancelled.emit()
         elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_Q:
             return False  # goes on to the window, which quits
         elif self.busy:

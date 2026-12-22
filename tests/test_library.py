@@ -90,13 +90,23 @@ def test_a_very_long_name_is_cut(save):
     assert saver.path.name == "é" * 100 + ".flac"
 
 
+@pytest.mark.parametrize("typed, file", [
+    ("kick.flac", "kick.flac"), ("kick.WAV", "kick.flac"), ("v1.2", "v1.2.flac")])
+def test_a_typed_extension_is_not_doubled(save, typed, file):
+    saver = save(typed)
+    assert saver.path.name == file
+    with sf.SoundFile(saver.path) as sound:
+        assert sound.title == file.removesuffix(".flac")
+
+
 def test_split_tags():
     assert split_tags(" Drums, lo   fi,,DRUMS;kick, ") == ["drums", "lo fi", "kick"]
     assert split_tags(" ") == []
 
 
 def test_a_space_ends_a_typed_tag():
-    assert typed_tags(" Lo-fi  drums,kick\tdrums ") == ["lo-fi", "drums", "kick"]
+    assert typed_tags(" Lo-fi  drums, kick;\tdrums ") == ["lo-fi", "drums", "kick"]
+    assert typed_tags(" , ; ") == []
 
 
 def test_default_name():
@@ -115,6 +125,7 @@ def test_suggests_the_tags_of_the_samples_already_saved(save, folder, make_file)
     assert known.suggest("dr", []) == ["drums"]
     assert known.suggest("drums", []) == []
     assert known.suggest("d", ["dusty"]) == ["drums"]  # not twice
+    assert known.has(" Drums ") and not known.has("drum")
     known.add(["dry"])
     assert known.suggest("dr", []) == ["drums", "dry"]
 
@@ -137,16 +148,22 @@ def test_a_disk_without_links_still_gets_the_sample(save, folder, monkeypatch):
     def refuse(self, target):
         raise PermissionError(errno.EPERM, "Operation not permitted")
     monkeypatch.setattr(Path, "symlink_to", refuse)
+    (folder.parent / "loops").mkdir()
+    (folder.parent / "loops" / "mine.txt").touch()
     saver = save("kick", ["drums"])
+    assert names(folder.parent) == ["all", "loops"]  # no empty "drums"
+    save("kick", ["loops"])
+    assert names(folder.parent / "loops") == ["mine.txt"]
     assert saver.path == folder / "kick.flac" and saver.path.exists()
     assert saver.error is None and not saver.linked
 
 
 def test_a_file_where_the_tag_folder_should_be_is_left_alone(save, library_):
     (library_ / "drums").write_text("precious")
-    saver = save("kick", ["drums"])
-    assert saver.path and not saver.linked
+    saver = save("kick", ["drums", "loud"])
+    assert saver.path and saver.linked and saver.blocked == ["drums"]
     assert (library_ / "drums").read_text() == "precious"
+    assert names(library_ / "loud") == ["kick.flac"]  # the other tags have theirs
 
 
 def test_links_are_repaired_at_start(save, folder, library_):

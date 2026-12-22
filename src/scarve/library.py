@@ -54,8 +54,13 @@ def clean_tag(text: str) -> str:
 
 
 def typed_tags(text: str) -> list[str]:
-    """What was typed, where a space also ends a tag: "Lo-fi drums" -> 2 tags."""
-    return split_tags(",".join(text.split()))
+    """What was typed, where only a space ends a tag: "Lo-fi drums" -> 2 tags."""
+    return split_tags(",".join(without_separators(text).split()))
+
+
+def without_separators(text: str) -> str:
+    """Commas and semicolons separate the tags in a sample: never inside one."""
+    return re.sub("[,;]", "", text)
 
 
 def split_tags(text: str) -> list[str]:
@@ -72,13 +77,15 @@ def safe_name(text: str) -> str:
     return name.encode()[:MAX_NAME_BYTES].decode(errors="ignore")
 
 
-def link(library: Path, sample: str, tags: list[str]) -> None:
+def link(library: Path, sample: str, tags: list[str]) -> list[str]:
     """Have a link to all/`sample` in the folder of each tag, and in no other.
 
     A link may be left from a deleted sample that had the same name. Real files
     are never removed. Safe to do again. OSError if it isn't possible: a USB
     stick formatted for Windows has no links.
+    Returns the tags that can't have a folder, because a file has their name.
     """
+    blocked = []
     # A tag called "all" needs no link: they are all there already.
     wanted = list(dict.fromkeys(name for tag in tags if (name := safe_name(tag)) not in ("", ALL)))
     target = Path("..", ALL, sample)  # relative, so that the library can be moved
@@ -89,18 +96,30 @@ def link(library: Path, sample: str, tags: list[str]) -> None:
             remove_link(old)
     for name in wanted:
         folder = library / name
-        folder.mkdir(exist_ok=True)
+        try:
+            folder.mkdir(exist_ok=True)
+        except FileExistsError:
+            blocked.append(name)
+            continue
         try:
             (folder / sample).symlink_to(target)
         except FileExistsError:  # already linked, or a file of theirs: leave it
             pass
+        except OSError:
+            remove_if_empty(folder)
+            raise
+    return blocked
 
 
 def remove_link(path: Path) -> None:
     """And its folder, if nothing else is in it."""
     path.unlink(missing_ok=True)
+    remove_if_empty(path.parent)
+
+
+def remove_if_empty(folder: Path) -> None:
     try:
-        path.parent.rmdir()  # only works if it is empty now
+        folder.rmdir()  # only works if nothing is in it
     except OSError:
         pass
 
@@ -130,6 +149,10 @@ class KnownTags:
     def add(self, tags: list[str]) -> None:
         with self._lock:
             self._count.update(tags)
+
+    def has(self, tag: str) -> bool:
+        with self._lock:
+            return clean_tag(tag) in self._count
 
     def suggest(self, typed: str, chosen: list[str]) -> list[str]:
         """Tags that start with what is being typed, most used first."""
@@ -171,7 +194,8 @@ class Saver:
     The sound is what Prepared holds, so exactly what was heard. It goes to a
     hidden file, is read again to be sure, and only then gets its real name:
     a file you can see is always complete. The links come last. If they can't be
-    made, the sample is still saved, and `linked` is False.
+    made, the sample is still saved, and `linked` is False. `blocked` holds the
+    tags that have no folder because a file has their name.
     """
 
     def __init__(self, sound: Prepared, library: Path, name: str, tags: list[str]) -> None:
@@ -182,7 +206,10 @@ class Saver:
         self.detail = ""  # the technical side of `error`
         self.finished = False
         self.linked = True
-        self._sound, self._library, self._name = sound, library, name
+        self.blocked: list[str] = []
+        self._sound, self._library = sound, library
+        # "kick.flac" was typed: the name is "kick", or the file would be kick.flac.flac.
+        self._name = re.sub(r"(?<=.)\.(flac|wav)$", "", name, flags=re.IGNORECASE)
         self._folder = library / ALL
         self._cancelled = threading.Event()
         self._thread = threading.Thread(target=self._run)  # not a daemon: see wait()
@@ -212,7 +239,7 @@ class Saver:
             if not self._cancelled.is_set():
                 path = self._give_name(hidden)
                 try:
-                    link(self._library, path.name, self.tags)
+                    self.blocked = link(self._library, path.name, self.tags)
                 except Exception as exc:  # noqa: BLE001 - the sample itself is saved
                     self.linked, self.detail = False, repr(exc)
                 self.path = path
