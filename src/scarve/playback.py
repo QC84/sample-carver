@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -94,6 +95,9 @@ class Prepared:
             self.error = "This part of the recording can't be read"
         except OSError as exc:  # a full disk, a folder we may not write in...
             self.error = f"The slice can't be prepared in {folder}: {exc.strerror}"
+        except Exception:  # noqa: BLE001 - or the window would wait forever
+            traceback.print_exc()
+            self.error = "This slice can't be prepared. The terminal says why"
         else:
             self.ready = not self._cancelled.is_set()
 

@@ -124,6 +124,15 @@ def test_a_deleted_recording_is_explained(make_file):
     assert not sound.ready and "doesn't exist" in sound.error
 
 
+def test_an_unexpected_error_does_not_wait_forever(prepare, monkeypatch, capfd):
+    def fail(self):
+        raise ValueError("a surprise")
+    monkeypatch.setattr(Prepared, "_write", fail)
+    sound = prepare()
+    assert not sound.ready and "can't be prepared" in sound.error
+    assert "a surprise" in capfd.readouterr().err  # for the terminal
+
+
 def test_a_damaged_recording_plays_up_to_the_damage(prepare, make_file):
     noise = np.random.default_rng(1).uniform(-0.5, 0.5, (400000, 2))
     path = make_file("cut.flac", noise)

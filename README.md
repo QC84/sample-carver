@@ -110,6 +110,8 @@ position it comes from (comment).
 > - **Deleted in a tag's folder:** only the link is gone. The sample is still in
 >   `all`, and the link comes back at the next start, because the tag is still
 >   inside the sample.
+> - **Tags changed inside the sample, with another program:** the links follow at
+>   the next start. scarve never removes a real file from a tag's folder.
 
 Samples are 24-bit FLAC files with exactly the sound you heard.
 
