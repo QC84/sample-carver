@@ -49,8 +49,8 @@ Quentin chose each of these after trying it. Ask before changing one.
 - **`--dir` is required**, and scarve asks before creating it, even with `-y`.
 - **scarve says what it will use, and asks before starting.** `-y` skips that.
 - **The boxes of the waveform show the real level.** No stretching.
-- **The waveform glitches slightly while scrolling with `K` or `I`.** Known: the
-  fix in PR 9 was closed, because it cost more CPU than it was worth.
+- **Drawing must stay light on the CPU**, even if the movement is a little less
+  smooth: 60 pictures per second at most, and 30 while a marker moves with `K`.
 
 ## Quentin's test machine
 
