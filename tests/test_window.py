@@ -398,7 +398,7 @@ def test_the_three_play_keys(play_window):
     assert play(window, Qt.KeyboardModifier.ControlModifier).origin == 75000
 
 
-@pytest.mark.parametrize("keys", [[Key.Key_A], [Key.Key_D], [Key.Key_Tab], [Key.Key_I, Key.Key_U]])
+@pytest.mark.parametrize("keys", [[Key.Key_A], [Key.Key_D], [Key.Key_I, Key.Key_U]])
 def test_markers_are_locked_while_playing(play_window, keys):
     window = play_window
     play(window)
@@ -428,8 +428,11 @@ def test_playing_stops_a_marker_that_is_moving(play_window):
     assert window.selection.start == start
 
 
-def test_zoom_works_while_playing(play_window):
+def test_tab_and_zoom_work_while_playing(play_window):
     play(play_window)
+    QTest.keyClick(play_window, Key.Key_Tab)
+    assert play_window.selection.selected == "end" and not play_window._notice
+    assert (play_window.selection.start, play_window.selection.end) == (10000, 90000)
     QTest.keyClick(play_window, Key.Key_W)
     assert play_window.view.span == 48000 and play_window.playing
 

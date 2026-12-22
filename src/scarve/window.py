@@ -46,8 +46,8 @@ KEYS = {
 HINTS = [("Tab", "other marker"), ("A D", "move"), ("W S", "zoom"),
          ("Space", "play"), ("L", "loop"), ("K I", "slow, fast"), ("I+U", "reset"),
          ("Ctrl+Q", "quit")]
-HINTS_PLAYING = [("Space", "stop"), ("L", "loop"), ("W S", "zoom"), ("K I", "slow, fast"),
-                 ("Ctrl+Q", "quit")]
+HINTS_PLAYING = [("Space", "stop"), ("L", "loop"), ("Tab", "other marker"), ("W S", "zoom"),
+                 ("K I", "slow, fast"), ("Ctrl+Q", "quit")]
 
 BACKGROUND, LANE, BAR = QColor("#14171b"), QColor("#191d22"), QColor("#1c2025")
 WAVE, WAVE_OUTSIDE = QColor("#6fb7e8"), QColor("#38464f")
@@ -197,7 +197,7 @@ class Window(QWidget):
             self._stop_playing()
         elif action == "play":
             self._play(event.modifiers())
-        elif self.playing and (action in ("left", "right", "switch") or (
+        elif self.playing and (action in ("left", "right") or (
                 self._is_held("fast") and self._is_held("reset"))):
             self._say("Playing: Space or Esc to stop" if self._player
                       else "Preparing the sound: Space or Esc to cancel")

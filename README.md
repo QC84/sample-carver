@@ -55,7 +55,7 @@ frame around the part you are looking at.
 - While you move or zoom, the view follows: Start stays in the first third of the
   window and End in the last third, so you see the sound that matters. Near the
   ends of the recording, or fully zoomed out, the marker can go further.
-- While it plays, the markers are locked. Zooming still works.
+- While it plays, the markers can't move. Zooming and `Tab` still work.
 - scarve prepares the whole slice before playing it, so that nothing can make the
   sound stutter. A long slice takes a few seconds, and is then ready to be played
   again until you move a marker. It goes in a temporary file in `~/.cache/scarve`,
