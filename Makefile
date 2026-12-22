@@ -13,7 +13,11 @@ $(VENV)/bin/pytest: pyproject.toml
 	$(VENV)/bin/pip install -e '.[dev]'
 	touch $@
 
+# Records the README's GIFs again. Needs ffmpeg.
+demo: $(VENV)/bin/pytest
+	$(VENV)/bin/python demo/record.py
+
 clean:
 	rm -rf $(VENV)
 
-.PHONY: check clean
+.PHONY: check demo clean

@@ -20,6 +20,8 @@ make check                          # ruff + pytest, in .venv; no screen needed
 - CI runs the same lint and tests on Python 3.11 and 3.13 (Debian 13's version).
 - Tests send real key events to a window drawn in memory, and use a fake `pacat`.
   Real sound, how smooth it feels, and Wayland or X11 need checking by hand.
+- `make demo` records the README's GIFs again, in memory. Suggest it when the window
+  changes. `demo/record.py` uses private parts of `window.py`, so it may need a fix too.
 
 ## Architecture
 
