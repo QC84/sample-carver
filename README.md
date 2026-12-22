@@ -6,8 +6,9 @@ mouse: mark the start and end, listen to the loop, save with a name and tags.
 It is the companion of [scatch](https://github.com/QC84/sample-catcher), which
 records what your computer is playing.
 
-**Early days:** you can place Start and End, listen, save and tag. Finding
-samples by tag comes next.
+Works on Debian 13 with PipeWire (the default), under both X11 and Wayland.
+
+scarve was made by a person and an AI together: see [How this was made](#how-this-was-made).
 
 ## Install (Debian 13)
 
@@ -31,12 +32,15 @@ pipx install --force .
 
 ## Use
 
+> **GIF to come:** placing Start and End, then listening to the loop.
+
 ```sh
 scarve ~/Samples/scatch-20261222-000330.flac --dir ~/Samples/library
 ```
 
-`--dir` is the folder your samples go to. If it doesn't exist,
-scarve asks before creating it, even with `-y`, in case you mistyped it.
+`--dir` is required: it is your library, the folder your samples go to. If it
+doesn't exist, scarve asks before creating it, even with `-y`, in case you
+mistyped it. scarve opens FLAC and WAV files, mono or stereo, and never changes them.
 
 scarve first says how much RAM and CPU to expect and asks to continue. Add `-y`
 to skip the question. The window shows what it really uses, at the bottom right
@@ -61,23 +65,26 @@ frame around the part you are looking at.
 | `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |
 | `Ctrl`+`Q` | Quit |
 
+### Moving and zooming
+
 - The further you zoom in, the more slowly the marker moves, so it always
   crosses the window in about 4 seconds.
-- Each channel has its own box, left (L) above right (R). The top and bottom edges
-  are the loudest level a file can hold: a wave that touches them is at the maximum.
 - While you move or zoom, the view follows: Start stays in the first third of the
   window and End in the last third, so you see the sound that matters. Near the
   ends of the recording, or fully zoomed out, the marker can go further.
+- Each channel has its own box, left (L) above right (R). The top and bottom edges
+  are the loudest level a file can hold: a wave that touches them is at the maximum.
+
+### Listening
+
 - While it plays, the markers can't move. Zooming and `Tab` still work.
-- scarve prepares the whole slice before playing it, so that nothing can make the
-  sound stutter. A long slice takes a few seconds, and is then ready to be played
-  again until you move a marker. It goes in a temporary file in `~/.cache/scarve`,
-  about 16 MB per minute. You won't see it there: it has no name, so that it
-  disappears by itself when scarve quits, even after a crash.
+- A long slice takes a few seconds to prepare before it plays. It is then ready to
+  be played again until you move a marker.
 - scatch records what the computer plays, so also what you play in scarve.
-- scarve opens FLAC and WAV files, mono or stereo, and never changes them.
 
 ### Saving and tags
+
+> **GIF to come:** saving a sample with a name and tags.
 
 `Enter` opens a panel with a name already filled in: type to replace it, or press
 `Enter` again to save at once.
@@ -92,9 +99,13 @@ used, so that you don't end up with `drum`, `drums` and `Drumz`:
 | `Backspace` | Nothing typed: remove the last tag |
 | `↑` `↓` | Go from the name to the tags and back (`Tab` also goes from the name to the tags) |
 
-A tag is a single word: write `lo-fi`, not `lo fi`. Commas and semicolons are
-ignored. After saving, a recap shows the library, the name and the tags until you
+A tag is a single word, always in lowercase: write `lo-fi`, not `lo fi`. Commas and
+semicolons are ignored.
+
+After saving, a recap shows the library, the name and the tags until you
 press a key. `Enter` only closes it, any other key also does its usual work.
+
+### Your library
 
 A sample called `dusty break` with the tags `drums` and `lofi` gives:
 
@@ -104,9 +115,9 @@ library/drums/dusty-break.flac     a link to it
 library/lofi/dusty-break.flac      another link
 ```
 
-The links take no space, and opening one opens the sample. The tags are also
-written inside the sample (as genre), with its name (title) and the recording and
-position it comes from (comment).
+To find your drums again, open the `drums` folder. The links take no space, and
+opening one opens the sample. The tags are also written inside the sample (as genre),
+with its name (title) and the recording and position it comes from (comment).
 
 > [!IMPORTANT]
 > **Rename or delete samples in `all`, not in a tag's folder.**
@@ -121,6 +132,16 @@ position it comes from (comment).
 > - **Tags changed inside the sample, with another program:** the links follow at
 >   the next start. scarve never removes a real file from a tag's folder.
 
+**Copying a tag's folder to another disk** copies only links, which open nothing
+there. Copy the samples from `all`, or use `-L`, which makes `cp` copy the samples
+instead of the links:
+
+```sh
+cp -rL ~/Samples/library/drums /path/to/the/other/disk/
+```
+
+### Good to know
+
 Samples are 24-bit FLAC files with exactly the sound you heard.
 
 - An existing file is never overwritten: the new one gets `-2` at the end.
@@ -131,6 +152,37 @@ Samples are 24-bit FLAC files with exactly the sound you heard.
 - If you quit with `Ctrl`+`Q` while a sample is being saved, scarve finishes it
   first. `Ctrl`+`C` in the terminal, or closing the terminal, doesn't wait: that
   sample is lost.
+
+## How it works
+
+```
+recording ──read once──► a summary of the levels, in RAM: draws the waveform
+Space     ──► the slice, written to a temporary file ──► pacat plays it
+Enter     ──► the same slice ──► hidden file, checked ──► library/all + links
+```
+
+- **The sound is ready before it plays**, so that nothing can make it stutter, and
+  what you save is exactly what you heard.
+- **The temporary file** is in `~/.cache/scarve`, about 16 MB per minute. You won't
+  see it there: it has no name, so that it disappears by itself when scarve quits,
+  even after a crash.
+
+The code in `src/scarve/` is commented for learning; start with `cli.py`.
+
+## How this was made
+
+scarve was made by Quentin and Claude, Anthropic's AI model. Claude wrote the code,
+the tests and this documentation. Quentin had the idea, decided how scarve should
+work, and merged each change after reading its diff and trying it on a real computer.
+
+Each change started as a written proposal, and was built once Quentin said go. Both
+changed the other's mind. Claude explained why holding keys wouldn't work well in a
+terminal, so Quentin chose a window. Claude wanted the tags in the file names:
+Quentin refused, and designed the tag folders instead.
+
+Not everything was tested by hand: some checks were skipped, and the
+[pull requests](https://github.com/QC84/sample-carver/pulls?q=is%3Apr) show which.
+Most commits name Claude as co-author.
 
 ## Run the tests
 
