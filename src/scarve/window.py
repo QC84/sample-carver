@@ -1,8 +1,8 @@
 """The scarve window: draws the waveform and reacts to the keyboard.
 
 Qt calls keyPressEvent and keyReleaseEvent when keys go down and up. While a
-move key is down, a timer calls tick() about 60 times a second, and each call
-moves the marker a little: that is what makes the movement smooth.
+move or zoom key is down, a timer calls tick() about 60 times a second, and each
+call moves or zooms a little: that is what makes it smooth.
 """
 
 import time
@@ -13,15 +13,19 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from .recording import Recording, RecordingError
-from .selection import Selection, View, snap
+from .selection import Selection, View
+from .usage import CpuMeter, human, used_ram
 
 # Feel of the keys. First guesses, meant to be tuned by trying them.
 CROSSING_SECONDS = 4.0   # holding a move key crosses the window in this time
 SLOW, FAST = 0.1, 4.0    # what holding K or I multiplies the speed by
 RAMP_SECONDS = 0.3       # time to reach full speed, so that a tap is precise
-ZOOM, ZOOM_SLOW, ZOOM_FAST = 2.0, 1.25, 8.0  # one tap of W or S
-SNAP_GRACE_SECONDS = 0.2  # K or I let go this long before A or D still counts
+ZOOM, ZOOM_SLOW, ZOOM_FAST = 2.0, 1.25, 8.0  # what one tap of W or S does
+ZOOM_PAUSE_SECONDS = 0.3  # keep it down this long and it zooms smoothly...
+# ...at this speed: 3 means that in one second it doubles 3 times (8 times closer)
+ZOOM_RATE, ZOOM_RATE_SLOW, ZOOM_RATE_FAST = 3.0, 0.75, 8.0
 TICK_MS = 16
+USAGE_MS = 1000  # how often the CPU and RAM figures change
 
 KEYS = {
     Qt.Key.Key_A: "left", Qt.Key.Key_Left: "left",
@@ -83,9 +87,10 @@ class Window(QWidget):
         self._loaded_share = 0.0
         self._held: set[int] = set()     # keys that are down
         self._moving: str | None = None  # "left" or "right"
-        self._moving_since = self._last_tick = 0.0
+        self._zooming: str | None = None  # "zoom in" or "zoom out"
+        self._move_held = self._zoom_held = 0.0  # for how long, in seconds
+        self._last_tick = 0.0
         self._exact = 0.0                # position, with the part under one frame
-        self._speed_key_at = float("-inf")  # last time K or I was seen down
         self._pictures: dict = {}        # waveforms already drawn, see _picture
 
         self.setWindowTitle(f"{recording.path.name} - scarve")
@@ -94,6 +99,11 @@ class Window(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._timer = QTimer(self, interval=TICK_MS, timerType=Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._on_timer)
+        self._cpu = CpuMeter()
+        self._usage = ""
+        self._usage_timer = QTimer(self, interval=USAGE_MS)
+        self._usage_timer.timeout.connect(self._refresh_usage)
+        self._usage_timer.start()
         self.loader = Loader(recording, self)
         self.loader.progress.connect(self._on_progress)
         self.loader.failed.connect(self._on_failed)
@@ -117,6 +127,7 @@ class Window(QWidget):
 
     def closeEvent(self, event) -> None:
         self._timer.stop()
+        self._usage_timer.stop()
         self.loader.requestInterruption()
         self.loader.wait()
         super().closeEvent(event)
@@ -149,16 +160,14 @@ class Window(QWidget):
             if action in ("slow", "cancel"):
                 self.asking_reset = False
         elif self._is_held("fast") and self._is_held("reset"):
-            self._stop_moving()
+            self._stop()
             self.asking_reset = True
         elif action in ("left", "right"):
             self._start_moving(action)
-        elif action == "zoom in":
-            self.view.zoom(self._zoom_step(), self.selection.position)
-        elif action == "zoom out":
-            self.view.zoom(1 / self._zoom_step(), self.selection.position)
+        elif action in ("zoom in", "zoom out"):
+            self._start_zooming(action)
         elif action == "switch":
-            self._stop_moving()
+            self._moving = None
             self.selection.switch()
             self.view.show(self.selection.position)
         self.update()
@@ -166,58 +175,85 @@ class Window(QWidget):
     def keyReleaseEvent(self, event) -> None:
         if event.isAutoRepeat():
             return
-        if KEYS.get(event.key()) in ("slow", "fast"):
-            self._speed_key_at = time.monotonic()
         self._held.discard(event.key())
         if self._moving and not self._is_held(self._moving):
             other = "left" if self._moving == "right" else "right"
-            if self._is_held(other):
+            self._moving = None
+            if self._is_held(other):  # both were down: carry on with this one
                 self._start_moving(other)
-            else:
-                self._finish_moving()
+        if self._zooming and not self._is_held(self._zooming):
+            other = "zoom in" if self._zooming == "zoom out" else "zoom out"
+            self._zooming = None
+            if self._is_held(other):
+                self._start_zooming(other)
+        if not self._moving and not self._zooming:
+            self._timer.stop()
         self.update()
 
     def focusOutEvent(self, event) -> None:
         # Another window gets the keyboard now, so we won't be told when the
         # keys are let go. Without this the marker would keep running.
         self._held.clear()
-        self._stop_moving()
+        self._stop()
         super().focusOutEvent(event)
 
     def _is_held(self, action: str) -> bool:
         return any(KEYS.get(key) == action for key in self._held)
 
-    def _zoom_step(self) -> float:
+    def _pick(self, normal: float, slow: float, fast: float) -> float:
+        """The value to use now, depending on whether K or I is down."""
         if self._is_held("slow"):
-            return ZOOM_SLOW
-        return ZOOM_FAST if self._is_held("fast") else ZOOM
+            return slow
+        return fast if self._is_held("fast") else normal
 
-    # ---- moving the selected marker --------------------------------------
+    # ---- moving the selected marker, and zooming ---------------------------
 
     def _speed(self) -> float:
-        if self._is_held("slow"):
-            return SLOW
-        return FAST if self._is_held("fast") else 1.0
+        return self._pick(1.0, SLOW, FAST)
 
     def _start_moving(self, direction: str) -> None:
         self._moving = direction
-        self._moving_since = self._last_tick = time.monotonic()
+        self._move_held = 0.0
         self._exact = float(self.selection.position)
         # Move at once by one pixel (at least one frame), so a tap does something.
         pixel = self.view.span / max(1, self.width())
         self._move_by(max(1.0, pixel * self._speed()))
-        self._timer.start()
+        self._start_timer()
+
+    def _start_zooming(self, direction: str) -> None:
+        self._zooming = direction
+        self._zoom_held = 0.0
+        self._zoom_by(self._pick(ZOOM, ZOOM_SLOW, ZOOM_FAST))
+        self._start_timer()
+
+    def _start_timer(self) -> None:
+        if not self._timer.isActive():
+            self._last_tick = time.monotonic()
+            self._timer.start()
 
     def _on_timer(self) -> None:
         now = time.monotonic()
         # After a hiccup, don't jump to catch up.
-        self.tick(min(0.05, now - self._last_tick), now - self._moving_since)
+        self.tick(min(0.05, now - self._last_tick))
         self._last_tick = now
 
-    def tick(self, elapsed: float, held_for: float) -> None:
-        """Move for `elapsed` seconds; the key has been down for `held_for`."""
-        ramp = min(1.0, held_for / RAMP_SECONDS)
-        self._move_by(elapsed * ramp * self._speed() * self.view.span / CROSSING_SECONDS)
+    def tick(self, elapsed: float) -> None:
+        """Move and zoom by as much as `elapsed` seconds call for."""
+        if self._zooming:
+            self._zoom_held += elapsed
+            if self._zoom_held > ZOOM_PAUSE_SECONDS:
+                rate = self._pick(ZOOM_RATE, ZOOM_RATE_SLOW, ZOOM_RATE_FAST)
+                self._zoom_by(2 ** (rate * elapsed))
+        if self._moving:
+            self._move_held += elapsed
+            ramp = min(1.0, self._move_held / RAMP_SECONDS)
+            self._move_by(elapsed * ramp * self._speed() * self.view.span / CROSSING_SECONDS)
+
+    def _zoom_by(self, factor: float) -> None:
+        if self._zooming == "zoom out":
+            factor = 1 / factor
+        self.view.zoom(factor, self.selection.position)
+        self.update()
 
     def _move_by(self, frames: float) -> None:
         low, high = self.selection.limits
@@ -227,21 +263,9 @@ class Window(QWidget):
         self.view.follow(self.selection.position)
         self.update()
 
-    def _stop_moving(self) -> None:
-        self._moving = None
+    def _stop(self) -> None:
+        self._moving = self._zooming = None
         self._timer.stop()
-
-    def _finish_moving(self) -> None:
-        """The move key was let go: snap, unless K or I was in use."""
-        direction = 1 if self._moving == "right" else -1
-        self._stop_moving()
-        # Fingers rarely lift at the same instant, hence the short grace time.
-        recent = time.monotonic() - self._speed_key_at < SNAP_GRACE_SECONDS
-        if recent or self._is_held("slow") or self._is_held("fast"):
-            return
-        self.selection.move_to(snap(self.recording, self.selection.position,
-                                    direction, self.selection.limits))
-        self.view.follow(self.selection.position)
 
     # ---- drawing ---------------------------------------------------------
 
@@ -254,6 +278,7 @@ class Window(QWidget):
             painter.setPen(TEXT_DIM)
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
                              f"Reading the recording... {self._loaded_share:.0%}")
+            self._draw_bottom(painter, QRectF(0, height - HINTS_H, width, HINTS_H), [])
             return
         waves = QRectF(0, OVERVIEW_H + FLAGS_H, width,
                        height - OVERVIEW_H - FLAGS_H - STATUS_H - HINTS_H)
@@ -261,7 +286,7 @@ class Window(QWidget):
         self._draw_waves(painter, waves)
         self._draw_markers(painter, waves)
         self._draw_status(painter, QRectF(0, waves.bottom(), width, STATUS_H))
-        self._draw_hints(painter, QRectF(0, height - HINTS_H, width, HINTS_H))
+        self._draw_bottom(painter, QRectF(0, height - HINTS_H, width, HINTS_H), HINTS)
         if self.asking_reset:
             self._draw_question(painter, waves)
 
@@ -335,9 +360,9 @@ class Window(QWidget):
         ratio = self.devicePixelRatioF()  # 2.0 on a "200%" screen
         width, height = round(area.width() * ratio), max(1, round(area.height() * ratio))
         key = (left, span, width, height)
-        if self._moving and ratio > 1 and self._pictures.get(channel, (None,))[0] != key:
-            # Scrolling on a very sharp screen: draw with fewer pixels to stay
-            # smooth. It gets sharp again when the marker stops.
+        if (self._moving or self._zooming) and ratio > 1 and self._pictures.get(channel, (None,))[0] != key:
+            # Scrolling or zooming on a very sharp screen: draw with fewer pixels
+            # to stay smooth. It gets sharp again when the movement stops.
             ratio = 1.0
             width, height = round(area.width()), max(1, round(area.height()))
             key = (left, span, width, height)
@@ -417,12 +442,20 @@ class Window(QWidget):
         if self.recording.cut_short:
             self._text(painter, x, area, "This file is damaged: its end is missing", SELECTED, 13)
 
-    def _draw_hints(self, painter: QPainter, area: QRectF) -> None:
+    def _refresh_usage(self) -> None:
+        self._usage = f"CPU {self._cpu.read():.0%}   RAM {human(used_ram())}"
+        self.update()
+
+    def _draw_bottom(self, painter: QPainter, area: QRectF, hints: list) -> None:
+        """The keys on the left, the CPU and RAM in use on the right."""
         painter.fillRect(area, BAR)
+        usage_wide = QFontMetricsF(self._font(12)).horizontalAdvance(self._usage)
+        self._text(painter, area.width() - usage_wide - 16, area, self._usage, TEXT_DIM, 12)
+        room = area.width() - usage_wide - 32
         x = 16.0
-        for key, meaning in HINTS:
+        for key, meaning in hints:
             wide = QFontMetricsF(self._font(12, bold=True)).horizontalAdvance(key + meaning)
-            if x + wide + 5 > area.width():  # a narrow window: only whole hints
+            if x + wide + 5 > room:  # a narrow window: only whole hints
                 break
             x = self._text(painter, x, area, key, TEXT, 12, bold=True)
             x = self._text(painter, x + 5, area, meaning, TEXT_DIM, 12) + 18

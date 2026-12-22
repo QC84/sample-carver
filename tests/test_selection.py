@@ -1,8 +1,6 @@
-import numpy as np
 import pytest
 
-from scarve.recording import Recording
-from scarve.selection import MIN_SPAN, Selection, View, quiet_offset, snap
+from scarve.selection import MIN_SPAN, Selection, View
 
 
 def test_start_stays_left_of_end():
@@ -44,44 +42,3 @@ def test_view_follows_a_moving_marker():
         view.follow(position)
         assert view.left <= position <= view.left + view.span
         assert 0 <= view.left <= 100000 - view.span
-
-
-def test_quiet_offset_looks_at_both_channels():
-    # Left is at zero at row 1, right at row 2; both are nearly there at row 4.
-    samples = np.array([[.5, .5], [0, .6], [.6, 0], [.4, .4], [.004, -.004], [.3, .3], [0, 0]])
-    assert quiet_offset(samples) == 4
-
-
-@pytest.fixture
-def recording(make_file):
-    recording = Recording(make_file())
-    recording.scan()
-    return recording
-
-
-@pytest.mark.parametrize("direction", [1, -1])
-def test_snap_finds_a_quieter_place_in_the_right_direction(recording, direction):
-    for position in range(20000, 21000, 37):
-        found = snap(recording, position, direction, (0, recording.length))
-        assert 0 <= (found - position) * direction <= 480
-        level = np.abs(recording.samples(found, found + 1)).max()
-        # The two waves are never at zero together: about 0.1 is their best.
-        assert level < 0.115
-
-
-def test_snap_never_crosses_the_other_marker(recording):
-    assert snap(recording, 20000, 1, (0, 20003)) <= 20003
-    assert snap(recording, 20000, -1, (19998, 90000)) >= 19998
-    assert snap(recording, 20003, 1, (0, 20003)) == 20003
-
-
-def test_snap_leaves_the_ends_of_the_file_alone(recording):
-    assert snap(recording, 0, -1, (0, 500)) == 0
-    assert snap(recording, recording.length, 1, (10, recording.length)) == recording.length
-
-
-def test_snap_in_silence_does_not_move(make_file):
-    recording = Recording(make_file(data=np.zeros((5000, 2))))
-    recording.scan()
-    assert snap(recording, 1000, 1, (0, 5000)) == 1000
-    assert snap(recording, 1000, -1, (0, 5000)) == 1000

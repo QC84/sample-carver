@@ -1,14 +1,11 @@
-"""The Start and End markers, the visible part, and snapping. No drawing here.
+"""The Start and End markers, and the visible part. No drawing here.
 
 All positions are in frames (see recording.py). End is the first frame that is
 *not* in the slice, so the slice's length is simply end - start.
 """
 
-import numpy as np
-
 MIN_SPAN = 64           # the deepest zoom shows this many frames
 MARGIN = 0.1            # a moving marker keeps this share of the view around it
-SNAP_SECONDS = 0.010    # how far snapping may look
 
 
 class Selection:
@@ -76,32 +73,3 @@ class View:
         """If a marker is out of sight, put it in the middle."""
         if not self.left <= position <= self.left + self.span:
             self._place(position - self.span / 2)
-
-
-def quiet_offset(samples: np.ndarray) -> int:
-    """How far to go to reach a good place to cut: 0 is the first row.
-
-    A cut clicks when the sound jumps from or to zero, so the best place is
-    where the sound is at zero. Left and right are rarely at zero at the same
-    instant, so this looks at the louder of the two. It takes the first place
-    that is nearly as good as the best one, to stay close to the marker.
-    """
-    loudest = np.abs(samples).max(axis=1)
-    good_enough = loudest.min() + 0.02 * loudest.max()
-    return int(np.argmax(loudest <= good_enough))  # argmax: the first True
-
-
-def snap(recording, position: int, direction: int, limits: tuple[int, int]) -> int:
-    """The nearby place to cut, looking only in the direction of the movement.
-
-    Otherwise a short tap could be undone by snapping back.
-    """
-    low, high = limits
-    if position <= low or position >= high:
-        return position  # already against an end of the file or the other marker
-    reach = int(SNAP_SECONDS * recording.rate)
-    if direction > 0:
-        return position + quiet_offset(
-            recording.samples(position, min(high, position + reach) + 1))
-    before = recording.samples(max(low, position - reach), position + 1)
-    return position - quiet_offset(before[::-1])
