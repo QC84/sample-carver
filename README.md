@@ -97,9 +97,18 @@ library/lofi/dusty-break.flac      another link
 
 The links take no space, and opening one opens the sample. The tags are also
 written inside the sample (as genre), with its name (title) and the recording and
-position it comes from (comment). To rename or delete a sample, do it in `all`: the
-next time scarve starts, it repairs the links. A link that you delete comes back,
-because the tag is still inside the sample.
+position it comes from (comment).
+
+> [!IMPORTANT]
+> **Rename or delete samples in `all`, not in a tag's folder.**
+>
+> - **Deleted or renamed in `all`:** its links in the tag folders are broken until
+>   you start scarve again. They are still listed there, but open nothing. At the
+>   next start with the same `--dir`, scarve removes them. For a renamed sample, it
+>   also makes new ones.
+> - **Deleted in a tag's folder:** only the link is gone. The sample is still in
+>   `all`, and the link comes back at the next start, because the tag is still
+>   inside the sample.
 
 Samples are 24-bit FLAC files with exactly the sound you heard.
 
