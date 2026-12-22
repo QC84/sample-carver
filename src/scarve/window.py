@@ -439,10 +439,10 @@ class Window(QWidget):
         return self._pick(1.0, SLOW, FAST)
 
     def _start_moving(self, direction: str) -> None:
-        self._exact = float(self.selection.position)
         self._moving = direction
         self._move_held = 0.0
         self._keep_place()
+        self._exact = float(self.selection.position)
         # Move at once by one pixel (at least one frame), so a tap does something.
         pixel = self.view.span / max(1, self.width())
         self._move_by(max(1.0, pixel * self._speed()))
@@ -497,16 +497,8 @@ class Window(QWidget):
             self._slack = self._slide_from = misplaced
             self._slide_time = 0.0
 
-    def _shown(self, marker: str) -> float:
-        """Where to draw a marker, and what the view follows. While it moves, that
-        is between two frames, or everything would hop from frame to frame."""
-        if self._moving and marker == self.selection.selected:
-            return self._exact
-        return self.selection.start if marker == "start" else self.selection.end
-
     def _misplaced(self) -> float:
-        selected = self.selection.selected
-        return self.view.misplaced(self._shown(selected), selected)
+        return self.view.misplaced(self.selection.position, self.selection.selected)
 
     def _slide(self, elapsed: float) -> None:
         """Bring the marker back to its zone: slowly, then faster, then slowly."""
@@ -519,8 +511,7 @@ class Window(QWidget):
             self._slack = 0.0
 
     def _follow(self) -> None:
-        selected = self.selection.selected
-        self.view.follow(self._shown(selected), selected, self._slack)
+        self.view.follow(self.selection.position, self.selection.selected, self._slack)
         self.update()
 
     def _stop_timer_if_done(self) -> None:
@@ -533,7 +524,7 @@ class Window(QWidget):
     def _zoom_by(self, factor: float) -> None:
         if self._zooming == "zoom out":
             factor = 1 / factor
-        self.view.zoom(factor, self._shown(self.selection.selected))
+        self.view.zoom(factor, self.selection.position)
         self._follow()
 
     def _move_by(self, frames: float) -> None:
@@ -600,7 +591,7 @@ class Window(QWidget):
     def _draw_waves(self, painter: QPainter, area: QRectF) -> None:
         """One box per channel. Its top and bottom edges are the loudest level a
         file can hold, so the height of the wave shows its real level."""
-        start, end = self._x(self._shown("start")), self._x(self._shown("end"))
+        start, end = self._x(self.selection.start), self._x(self.selection.end)
         count = self.recording.channels
         height = (area.height() - LANE_GAP * (count - 1)) // count
         for channel in range(count):
@@ -654,42 +645,33 @@ class Window(QWidget):
         ratio = self.devicePixelRatioF()  # 2.0 on a "200%" screen
         width, height = round(area.width() * ratio), max(1, round(area.height() * ratio))
         key = (left, span, width, height)
-        if self._busy() and ratio >= 2 and self._pictures.get(channel, (None,))[0] != key:
-            # Scrolling or zooming on a very sharp screen: draw half the pixels, to
-            # stay smooth. It gets sharp again when the movement stops. Exactly
-            # half: at 125%, only some pixels would be doubled, which would shake.
-            ratio /= 2
-            width, height = round(area.width() * ratio), max(1, round(area.height() * ratio))
+        if self._busy() and ratio > 1 and self._pictures.get(channel, (None,))[0] != key:
+            # Scrolling or zooming on a very sharp screen: draw with fewer pixels
+            # to stay smooth. It gets sharp again when the movement stops.
+            ratio = 1.0
+            width, height = round(area.width()), max(1, round(area.height()))
             key = (left, span, width, height)
         if self._pictures.get(channel, (None,))[0] != key:
             cover = self._cover(channel, left, span, width, height, ratio)
             self._pictures[channel] = (key, cover, {})
         _, cover, images = self._pictures[channel]
         if colour.rgb() not in images:
-            # `cover` holds numbers from 0 to 255. Tell Qt which colour each one
-            # stands for (the same, more or less see-through).
+            # `cover` holds numbers from 0 to COVER_STEPS. Tell Qt which colour
+            # each one stands for (the same, more or less see-through).
             image = QImage(cover.data, width, height, width, QImage.Format.Format_Indexed8)
-            image.setColorTable([colour.rgb() & 0xFFFFFF | alpha << 24 for alpha in range(256)])
+            image.setColorTable([colour.rgb() & 0xFFFFFF | (step * 255 // COVER_STEPS) << 24
+                                 for step in range(COVER_STEPS + 1)])
             images[colour.rgb()] = image.convertToFormat(
                 QImage.Format.Format_ARGB32_Premultiplied)
         return images[colour.rgb()]
 
     def _cover(self, channel, left, span, width, height, ratio) -> np.ndarray:
-        """How much of each pixel the waveform covers, from 0 to 255.
+        """How much of each pixel the waveform covers, from 0 to COVER_STEPS.
 
         Heights are counted in steps, as small whole numbers: 4 times faster
         than decimal ones, and this runs for every picture while scrolling.
         """
-        # The bars always cover the same pieces of sound (see columns()), so they
-        # are rarely exactly on a pixel. Draw one bar more, and share each between
-        # two pixels: hopping from pixel to pixel instead would look like shaking.
-        step = span / width
-        first = int(left / step)
-        shift = round((left / step - first) * COVER_STEPS) if step >= 1 else 0
-        if shift:
-            low, high = self.recording.columns(first * step, span + step, width + 1)
-        else:
-            low, high = self.recording.columns(left, span, width)
+        low, high = self.recording.columns(left, span, width)
         if channel is None:  # the overview shows both channels together
             low, high = low.min(axis=1), high.max(axis=1)
         else:
@@ -705,15 +687,10 @@ class Window(QWidget):
         rows = (np.arange(height, dtype=np.int16) * COVER_STEPS)[:, None]
         cover = np.minimum(rows + COVER_STEPS, bottom)
         cover -= np.maximum(rows, top)
-        cover = np.maximum(cover, 0, out=cover)
-        if shift:
-            cover = cover[:, :-1] * (COVER_STEPS - shift) + cover[:, 1:] * shift
-        else:
-            cover *= COVER_STEPS
-        return np.minimum(cover, 255, out=cover).astype(np.uint8)
+        return np.maximum(cover, 0, out=cover).astype(np.uint8)
 
     def _draw_markers(self, painter: QPainter, waves: QRectF) -> None:
-        markers = [("start", "Start", self._shown("start")), ("end", "End", self._shown("end"))]
+        markers = [("start", "Start", self.selection.start), ("end", "End", self.selection.end)]
         markers.sort(key=lambda marker: marker[0] == self.selection.selected)  # selected on top
         painter.setFont(self._font(12, bold=True))
         for name, label, position in markers:

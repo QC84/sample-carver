@@ -375,54 +375,6 @@ def test_loud_noise_is_drawn_quickly_at_every_zoom(open_window, make_file):
     assert slowest < 0.25  # normally about 0.01; generous for a busy machine
 
 
-@pytest.mark.parametrize("step", [1.7, 40, 300.3])  # frames per pixel
-def test_the_waveform_scrolls_evenly(open_window, make_file, step):
-    # Found by Quentin: with K held, it hopped by whole pixels, so it shook.
-    data = np.zeros(200000)
-    data[100000] = 0.9  # a single peak
-    window = open_window(make_file("peak.wav", data))
-    places = []
-    for picture in range(20):
-        left = 100000 - (150 - 0.4 * picture) * step
-        row = window._cover(0, left, 300 * step, 300, 100, 1.0)[25].astype(float)
-        places.append(np.average(np.arange(300), weights=row))
-    assert np.allclose(np.diff(places), -0.4, atol=0.1)
-
-
-def test_zoomed_in_deep_the_view_scrolls_evenly_too(open_window):
-    # A marker can only be on a frame, and frames are 15 pixels apart here.
-    window = open_window()
-    window.selection.move_to(40000)
-    window.view.zoom(10000, around=40000)
-    window.view.follow(40000, "start")
-    QTest.keyPress(window, Key.Key_K)
-    QTest.keyPress(window, Key.Key_D)
-    window._move_held = 1.0
-    lefts, markers = [], []
-    for _ in range(100):
-        window.tick(0.02)
-        lefts.append(window.view.left)
-        markers.append(window._x(window._shown("start")))
-    window.grab()
-    assert np.allclose(np.diff(lefts), 0.1 * 64 / 4 * 0.02)
-    assert np.allclose(markers, window.width() / 3)
-    left = window.view.left
-    QTest.keyRelease(window, Key.Key_D)
-    assert window.view.left == left
-    assert window._shown("start") == window.selection.start  # on a frame again
-
-
-@pytest.mark.parametrize("ratio, drawn", [(1.25, 1.25), (2.0, 1.0), (2.5, 1.25)])
-def test_fewer_pixels_while_moving_only_if_they_double_exactly(open_window, monkeypatch,
-                                                               ratio, drawn):
-    window = open_window()
-    monkeypatch.setattr(window, "devicePixelRatioF", lambda: ratio)
-    QTest.keyClick(window, Key.Key_W)
-    hold(window, Key.Key_D, 3)
-    window.grab()
-    assert window._pictures[0][0][2] == round(window.width() * drawn)
-
-
 def test_sharp_again_after_scrolling(open_window, monkeypatch):
     window = open_window()
     monkeypatch.setattr(window, "devicePixelRatioF", lambda: 2.0)
