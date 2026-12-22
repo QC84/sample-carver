@@ -82,7 +82,7 @@ class Prepared:
             needed = (self.end - self.start) * self.frame_bytes
             free = shutil.disk_usage(folder).free
             if free < needed + SPARE_DISK:
-                self.error = (f"Not enough disk space to play this slice: "
+                self.error = (f"Not enough disk space to prepare this slice: "
                               f"it needs {human(needed + SPARE_DISK)}, {human(free)} is free")
                 return
             self.file = tempfile.TemporaryFile(dir=folder)  # noqa: SIM115 - close() does it

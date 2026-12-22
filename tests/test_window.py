@@ -23,11 +23,13 @@ def app():
 
 
 @pytest.fixture
-def open_window(app, make_file):
+def open_window(app, make_file, tmp_path):
     windows = []
 
     def open_(path=None):
-        window = Window(Recording(path or make_file()))
+        folder = tmp_path / "library"
+        (folder / "all").mkdir(parents=True, exist_ok=True)
+        window = Window(Recording(path or make_file()), folder)
         windows.append(window)
         window.show()
         deadline = time.monotonic() + 5
@@ -531,3 +533,220 @@ def test_quitting_while_playing(play_window):
     player = play(play_window)
     QTest.keyClick(play_window, Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
     assert player.stopped and player.sound.file.closed
+
+
+# ---- saving ---------------------------------------------------------------
+
+@pytest.fixture
+def save_window(play_window):
+    play_window._known_tags._thread.join()
+    play_window._known_tags.add(["drums", "dusty", "dusty"])
+    return play_window
+
+
+def typed(window, text, field="name"):
+    QTest.keyClicks(getattr(window.panel, field), text)
+
+
+def key(window, which, field="name", modifiers=Qt.KeyboardModifier.NoModifier):
+    QTest.keyClick(getattr(window.panel, field), which, modifiers)
+
+
+def finish(window):
+    window._saver.wait()
+    window._follow_saving()
+
+
+def saved(window):
+    return sorted(path.name for path in (window.folder / "all").iterdir())
+
+
+def test_name_tags_and_save(save_window):
+    window = save_window
+    QTest.keyClick(window, Key.Key_Return)
+    assert window.panel.isVisible()
+    assert window.panel.name.text() == "take-0m00s"
+    assert window.panel.name.selectedText() == "take-0m00s"  # typing replaces it
+    typed(window, "wasd l")  # letters are only letters here
+    key(window, Key.Key_Tab)
+    window.panel.tags.setFocus()  # nothing has the focus without a real desktop
+    typed(window, "Drums, kick", "tags")
+    window.grab()
+    key(window, Key.Key_Return, "tags")
+    finish(window)
+    assert saved(window) == ["wasd-l.flac"]
+    assert (window.folder / "drums" / "wasd-l.flac").is_symlink()
+    assert not window.panel.isVisible() and window._recap[1:] == [("Name", "wasd-l.flac"),
+                                                                    ("Tags", "drums, kick")]
+    assert window._recap[0] == ("Library", str(window.folder))
+    window.grab()
+    QTest.keyClick(window, Key.Key_W)  # hides it, and zooms as usual
+    assert not window._recap and window.view.span == 48000
+    assert (window.selection.start, window.selection.end) == (10000, 90000)
+    assert window._known_tags.suggest("k", []) == ["kick"]
+
+
+def test_enter_twice_saves_but_a_held_enter_does_not(save_window):
+    window = save_window
+    QTest.keyClick(window, Key.Key_Return)
+    held = QKeyEvent(QEvent.Type.KeyPress, Key.Key_Return, Qt.KeyboardModifier.NoModifier, "", True)
+    QApplication.sendEvent(window.panel.name, held)
+    assert window._saver is None
+    key(window, Key.Key_Enter)
+    finish(window)
+    assert saved(window) == ["take-0m00s.flac"]
+
+
+def test_an_emptied_name_uses_the_default_one(save_window):
+    QTest.keyClick(save_window, Key.Key_Return)
+    save_window.panel.name.clear()
+    key(save_window, Key.Key_Return)
+    finish(save_window)
+    assert saved(save_window) == ["take-0m00s.flac"]
+
+
+def test_tags_go_in_boxes(save_window):
+    window, chosen = save_window, save_window.panel.chosen
+    QTest.keyClick(window, Key.Key_Return)
+    assert "Used before" in window.panel._hint.text()
+    typed(window, "d", "tags")
+    assert window.panel._hint.text().index("dusty") < window.panel._hint.text().index("drums")
+    key(window, Key.Key_Tab, "tags")  # completes with the first suggestion
+    assert chosen.values == ["dusty"] and window.panel.tags.text() == ""
+    typed(window, "Drum,", "tags")  # a comma takes exactly what was typed
+    assert chosen.values == ["dusty", "drum"]
+    typed(window, "new", "tags")
+    key(window, Key.Key_Tab, "tags")  # Tab only completes, and there is nothing to
+    assert chosen.values == ["dusty", "drum"] and window.panel.tags.text() == "new"
+    key(window, Key.Key_Space, "tags")  # a space ends the tag, like a comma
+    key(window, Key.Key_Space, "tags")
+    assert chosen.values == ["dusty", "drum", "new"] and window.panel.tags.text() == ""
+    typed(window, "x", "tags")
+    key(window, Key.Key_Backspace, "tags")  # deletes the x
+    assert len(chosen.values) == 3
+    key(window, Key.Key_Backspace, "tags")  # nothing typed: the last box
+    assert chosen.values == ["dusty", "drum"]
+    window.panel.tags.insert("a, Dusty ;b, c")  # as when pasting
+    assert chosen.values == ["dusty", "drum", "a", "b"] and window.panel.tags.text() == "c"
+    window.grab()
+    key(window, Key.Key_Return, "tags")
+    finish(window)
+    folders = sorted(path.name for path in window.folder.iterdir())
+    assert folders == ["a", "all", "b", "c", "drum", "dusty"]
+
+
+def test_keys_that_change_field(save_window, monkeypatch):
+    panel, went = save_window.panel, []
+    monkeypatch.setattr(panel.name, "setFocus", lambda: went.append("name"))
+    monkeypatch.setattr(panel.tags, "setFocus", lambda: went.append("tags"))
+    for field, which in (("name", Key.Key_Tab), ("tags", Key.Key_Tab), ("tags", Key.Key_Up),
+                         ("name", Key.Key_Down), ("tags", Key.Key_Backtab)):
+        key(save_window, which, field)
+    assert went == ["tags", "name", "tags", "name"]  # Tab does nothing in the tags
+
+
+def test_the_library_is_shown_from_the_home_folder(save_window, monkeypatch):
+    monkeypatch.setenv("HOME", str(save_window.folder.parent))
+    QTest.keyClick(save_window, Key.Key_Return)
+    key(save_window, Key.Key_Return)
+    finish(save_window)
+    assert save_window._recap[0] == ("Library", "~/library")
+    assert save_window._recap[2] == ("Tags", "none")
+
+
+def test_many_tags_take_several_lines(save_window):
+    window = save_window
+    window.resize(420, 400)
+    QTest.keyClick(window, Key.Key_Return)
+    before = window.panel.height()
+    window.panel.chosen.add([f"a-long-tag-{i}" for i in range(6)])
+    boxes = [box.geometry() for box in window.panel.chosen._boxes]
+    assert all(window.panel.chosen.rect().contains(box) for box in boxes)
+    assert not any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i])
+    assert window.panel.height() > before
+    assert window.rect().contains(window.panel.geometry())
+
+
+def test_a_disk_without_links_is_explained(save_window, monkeypatch):
+    def refuse(library, sample, tags):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr("scarve.library.link", refuse)
+    QTest.keyClick(save_window, Key.Key_Return)
+    key(save_window, Key.Key_Return)
+    finish(save_window)
+    assert "can't hold the tag folders" in save_window._recap[-1][1]
+    save_window.resize(420, 260)
+    save_window.grab()
+    assert saved(save_window) == ["take-0m00s.flac"]
+
+
+def test_escape_closes_the_panel(save_window):
+    QTest.keyClick(save_window, Key.Key_Return)
+    key(save_window, Key.Key_Escape)
+    assert not save_window.panel.isVisible() and saved(save_window) == []
+    QTest.keyClick(save_window, Key.Key_D)
+    assert save_window.selection.start > 10000  # the keys work again
+
+
+def test_the_window_ignores_keys_while_the_panel_is_open(save_window):
+    QTest.keyClick(save_window, Key.Key_Return)
+    for which in (Key.Key_Up, Key.Key_Down, Key.Key_D):
+        QTest.keyClick(save_window, which)
+    assert save_window.view.span == 96000 and save_window.selection.start == 10000
+
+
+def test_saving_stops_the_sound(save_window):
+    player = play(save_window)
+    QTest.keyClick(save_window, Key.Key_Return)
+    assert player.stopped and save_window.panel.isVisible() and not save_window.playing
+
+
+def test_a_failed_save_keeps_what_was_typed(save_window):
+    window = save_window
+    QTest.keyClick(window, Key.Key_Return)
+    typed(window, "kick")
+    (window.folder / "all").rmdir()
+    key(window, Key.Key_Return)
+    finish(window)
+    assert "doesn't exist any more" in window.panel._info.text()
+    assert window.panel.isVisible() and window.panel.name.text() == "kick"
+    (window.folder / "all").mkdir()
+    key(window, Key.Key_Return)
+    finish(window)
+    assert saved(window) == ["kick.flac"]
+
+
+def test_a_save_can_be_cancelled(save_window, monkeypatch):
+    window = save_window
+    monkeypatch.setattr("scarve.library.Saver._write", lambda self, path: self._cancelled.wait(5))
+    QTest.keyClick(window, Key.Key_Return)
+    typed(window, "kick")
+    key(window, Key.Key_Return)
+    typed(window, "more")  # nothing can be typed meanwhile
+    window._follow_saving()
+    assert "Saving" in window.panel._info.text()
+    key(window, Key.Key_Escape)
+    assert window.panel.isVisible() and window.panel.name.text() == "kick"
+    assert saved(window) == [] and window._saver is None
+
+
+def test_quitting_while_saving_finishes_the_sample(save_window):
+    QTest.keyClick(save_window, Key.Key_Return)
+    key(save_window, Key.Key_Return)
+    save_window.close()
+    assert saved(save_window) == ["take-0m00s.flac"]
+
+
+def test_a_save_that_fails_while_quitting_is_told_in_the_terminal(save_window, capsys):
+    QTest.keyClick(save_window, Key.Key_Return)
+    (save_window.folder / "all").rmdir()
+    key(save_window, Key.Key_Return)
+    save_window.close()
+    assert "wasn't saved" in capsys.readouterr().err
+
+
+def test_the_panel_fits_in_the_smallest_window(save_window):
+    save_window.resize(420, 260)
+    QTest.keyClick(save_window, Key.Key_Return)
+    save_window.panel.ready("This folder doesn't exist any more: " + "/a/long/path" * 6)
+    assert save_window.rect().contains(save_window.panel.geometry())

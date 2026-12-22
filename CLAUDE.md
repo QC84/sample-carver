@@ -4,7 +4,7 @@ Turns recordings made by scatch (github.com/QC84/sample-catcher) into a clean
 library of tagged samples that are easy to find again. A small window used only
 from the keyboard. Python 3.11+, Linux with PipeWire. See README.md for usage.
 
-**This file is a draft that grows with the code.** Saving and tagging don't exist yet.
+**This file is a draft that grows with the code.** Finding samples by tag doesn't exist yet.
 A design decision is written here by the PR that codes it, once Quentin has
 tried it, not before.
 
@@ -25,7 +25,8 @@ make check                          # ruff + pytest, in .venv; no screen needed
 
 `cli.py` checks the file and opens the window. `recording.py` reads the file,
 `selection.py` holds the markers and the zoom, `playback.py` prepares the slice
-and plays it with `pacat`, `window.py` draws and handles the keys, `usage.py`
+and plays it with `pacat`, `library.py` names, tags and saves samples, `panel.py`
+asks for the name and tags, `window.py` draws and handles the keys, `usage.py`
 measures CPU and RAM. How the keys feel is set by the constants at the top of
 `window.py`.
 

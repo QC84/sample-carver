@@ -6,8 +6,8 @@ mouse: mark the start and end, listen to the loop, save with a name and tags.
 It is the companion of [scatch](https://github.com/QC84/sample-catcher), which
 records what your computer is playing.
 
-**Early days:** you can open a recording, place Start and End, and listen.
-Saving and tagging come next.
+**Early days:** you can place Start and End, listen, save and tag. Finding
+samples by tag comes next.
 
 ## Install (Debian 13)
 
@@ -25,8 +25,11 @@ The first install downloads about 100 MB, mostly Qt, which draws the window.
 ## Use
 
 ```sh
-scarve ~/Samples/scatch-20261222-000330.flac
+scarve ~/Samples/scatch-20261222-000330.flac --dir ~/Samples/library
 ```
+
+`--dir` is the folder your samples go to. If it doesn't exist,
+scarve asks before creating it, even with `-y`, in case you mistyped it.
 
 scarve first says how much RAM and CPU to expect and asks to continue. Add `-y`
 to skip the question. The window shows what it really uses, at the bottom right
@@ -47,6 +50,7 @@ frame around the part you are looking at.
 | `Ctrl`+`Space` | Play the last 2 seconds, once |
 | `L` | Turn loop mode on or off, also while playing |
 | `Esc` | Stop playing |
+| `Enter` | Save the sample: asks for a name and tags |
 | `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |
 | `Ctrl`+`Q` | Quit |
 
@@ -65,6 +69,56 @@ frame around the part you are looking at.
   disappears by itself when scarve quits, even after a crash.
 - scatch records what the computer plays, so also what you play in scarve.
 - scarve opens FLAC and WAV files, mono or stereo, and never changes them.
+
+### Saving and tags
+
+`Enter` opens a panel with a name already filled in: type to replace it, or press
+`Enter` again to save at once.
+
+Each tag sits in its own small box. scarve suggests the tags you have already
+used, so that you don't end up with `drum`, `drums` and `Drumz`:
+
+| Key | Action |
+|---|---|
+| `Space` or `,` | Finish the tag you are typing |
+| `Tab` | Complete it with the orange suggestion |
+| `Backspace` | Nothing typed: remove the last tag |
+| `↑` `↓` | Go from the name to the tags and back (`Tab` also goes from the name to the tags) |
+
+A tag is a single word: write `lo-fi`, not `lo fi`. After saving, a recap shows the
+library, the name and the tags until you press a key.
+
+A sample called `dusty break` with the tags `drums` and `lofi` gives:
+
+```
+library/all/dusty-break.flac       the sample
+library/drums/dusty-break.flac     a link to it
+library/lofi/dusty-break.flac      another link
+```
+
+The links take no space, and opening one opens the sample. The tags are also
+written inside the sample (as genre), with its name (title) and the recording and
+position it comes from (comment).
+
+> [!IMPORTANT]
+> **Rename or delete samples in `all`, not in a tag's folder.**
+>
+> - **Deleted or renamed in `all`:** its links in the tag folders are broken until
+>   you start scarve again. They are still listed there, but open nothing. At the
+>   next start with the same `--dir`, scarve removes them. For a renamed sample, it
+>   also makes new ones.
+> - **Deleted in a tag's folder:** only the link is gone. The sample is still in
+>   `all`, and the link comes back at the next start, because the tag is still
+>   inside the sample.
+
+Samples are 24-bit FLAC files with exactly the sound you heard.
+
+- An existing file is never overwritten: the new one gets `-2` at the end.
+- scarve reads each sample again after writing it, and only then gives it its
+  name. If something goes wrong, it says why, and what you typed is still there.
+- USB sticks formatted for Windows (FAT, exFAT) can't hold links. There, samples are
+  only saved in `all`, and scarve says so.
+- If you quit while a sample is being saved, scarve finishes it first.
 
 ## Run the tests
 
