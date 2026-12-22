@@ -79,9 +79,13 @@ used, so that you don't end up with `drum`, `drums` and `Drumz`:
 
 | Key | Action |
 |---|---|
-| `Tab` | Take the orange suggestion, or a new tag if there is none. Nothing typed: go to the other field |
-| `,` | Take exactly what you typed |
+| `Space` or `,` | Finish the tag you are typing |
+| `Tab` | Complete it with the orange suggestion |
 | `Backspace` | Nothing typed: remove the last tag |
+| `↑` `↓` | Go from the name to the tags and back (`Tab` also goes from the name to the tags) |
+
+A tag is a single word: write `lo-fi`, not `lo fi`. After saving, a recap shows the
+library, the name and the tags until you press a key.
 
 A sample called `dusty break` with the tags `drums` and `lofi` gives:
 

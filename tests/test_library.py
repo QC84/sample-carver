@@ -15,6 +15,7 @@ from scarve.library import (
     remove_leftovers,
     safe_name,
     split_tags,
+    typed_tags,
 )
 from scarve.playback import Prepared
 from scarve.recording import Recording
@@ -92,6 +93,10 @@ def test_a_very_long_name_is_cut(save):
 def test_split_tags():
     assert split_tags(" Drums, lo   fi,,DRUMS;kick, ") == ["drums", "lo fi", "kick"]
     assert split_tags(" ") == []
+
+
+def test_a_space_ends_a_typed_tag():
+    assert typed_tags(" Lo-fi  drums,kick\tdrums ") == ["lo-fi", "drums", "kick"]
 
 
 def test_default_name():

@@ -46,8 +46,13 @@ def clean_tag(text: str) -> str:
     return " ".join(text.lower().split())
 
 
+def typed_tags(text: str) -> list[str]:
+    """What was typed, where a space also ends a tag: "Lo-fi drums" -> 2 tags."""
+    return split_tags(",".join(text.split()))
+
+
 def split_tags(text: str) -> list[str]:
-    """"Drums, lo  fi,drums," -> ["drums", "lo fi"]."""
+    """The tags written in a sample: "Drums; lo  fi;drums" -> ["drums", "lo fi"]."""
     tags = (clean_tag(tag) for tag in re.split("[,;]", text))
     return list(dict.fromkeys(tag for tag in tags if tag))  # each one once, in order
 

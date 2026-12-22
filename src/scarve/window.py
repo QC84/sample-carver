@@ -33,7 +33,7 @@ SLIDE_SECONDS = 0.7  # how long the view takes to slide to the marker's zone
 MAX_PICTURES = 144   # per second, even if the screen can show more
 USAGE_MS = 1000  # how often the CPU and RAM figures change
 LAST_SECONDS = 2.0  # what Ctrl+Space plays
-NOTICE_MS, ERROR_MS, SAVED_MS = 2500, 8000, 6000  # how long a message stays
+NOTICE_MS, ERROR_MS = 2500, 8000  # how long a message stays
 SAVE_MS = 50     # how often the progress of a save is shown
 
 KEYS = {
@@ -113,6 +113,8 @@ class Window(QWidget):
         # Asked for, but the slice isn't ready yet: (first frame, loop allowed, since when)
         self._waiting: tuple[int, bool, float] | None = None
         self._saver: Saver | None = None  # only while saving
+        # Shown after saving until a key is pressed: (label, text) for each line
+        self._recap: list[tuple[str, str]] = []
         self._notice = ""
 
         self.setWindowTitle(f"{recording.path.name} - scarve")
@@ -185,6 +187,9 @@ class Window(QWidget):
     def keyPressEvent(self, event) -> None:
         if event.isAutoRepeat():  # a held key "types" again and again
             return
+        if self._recap:  # read: this key hides it, and does its usual work too
+            self._recap = []
+            self.update()
         action = KEYS.get(event.key())
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.key() == Qt.Key.Key_Q:
@@ -397,12 +402,15 @@ class Window(QWidget):
             return
         self._known_tags.add(saver.tags)
         self._close_panel()
-        if saver.linked:
-            self._say(f"Saved: {saver.path.name}", SAVED_MS)
-        else:
+        home, library = str(Path.home()), str(self.folder)
+        if library.startswith(home + "/"):
+            library = "~" + library[len(home):]
+        self._recap = [("Library", library), ("Name", saver.path.name),
+                       ("Tags", ", ".join(saver.tags) or "none")]
+        if not saver.linked:
             print(saver.detail, file=sys.stderr)
-            self._say(f"Saved in \"all\", but the tag folders couldn't be made: "
-                      f"{saver.path.name}", ERROR_MS)
+            note = "this disk can't hold the tag folders, the sample is only in \"all\""
+            self._recap.append(("Note", note))
 
     def _cancel_saving(self) -> None:
         if not self._saver:
@@ -554,6 +562,8 @@ class Window(QWidget):
         self._draw_messages(painter, waves)
         if self.asking_reset:
             self._draw_question(painter, waves)
+        elif self._recap:
+            self._draw_recap(painter, waves)
 
     def _x(self, position: float) -> float:
         return (position - self.view.left) / self.view.span * self.width()
@@ -778,6 +788,29 @@ class Window(QWidget):
         for key, meaning in (("K", "reset"), ("Esc", "keep them")):
             x = self._text(painter, x, line, key, TEXT, 13, bold=True)
             x = self._text(painter, x + 5, line, meaning, TEXT_DIM, 13) + 20
+
+    def _draw_recap(self, painter: QPainter, waves: QRectF) -> None:
+        metrics = QFontMetricsF(self._font(13))
+        label_wide = max(metrics.horizontalAdvance(label) for label, _ in self._recap) + 14
+        room = self.width() - 60 - label_wide
+        # Too long: cut a path in the middle, its two ends say more.
+        lines = [(label, metrics.elidedText(
+            text, Qt.TextElideMode.ElideMiddle if label == "Library"
+            else Qt.TextElideMode.ElideRight, room)) for label, text in self._recap]
+        wide = max(metrics.horizontalAdvance(text) for _, text in lines) + label_wide
+        box = QRectF(0, 0, max(220.0, wide + 44), 24 * len(lines) + 52)
+        box.moveCenter(QPointF(self.width() / 2, max(60.0, waves.center().y())))
+        painter.setPen(QPen(BOX_EDGE, 1))
+        painter.setBrush(BOX)
+        painter.drawRoundedRect(box, 6, 6)
+        line = QRectF(box.left(), box.top() + 10, box.width(), 26)
+        x = box.left() + 22
+        self._text(painter, x, line, "Sample saved", TEXT, 15, bold=True)
+        line.translate(0, 28)
+        for label, text in lines:
+            self._text(painter, x, line, label, TEXT_DIM, 13)
+            self._text(painter, x + label_wide, line, text, TEXT, 13)
+            line.translate(0, 24)
 
     def _font(self, size: int, bold: bool = False) -> QFont:
         font = QFont(self.font())

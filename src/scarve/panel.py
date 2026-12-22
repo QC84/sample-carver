@@ -1,9 +1,11 @@
 """The panel that asks for a name and tags. It only talks to its Window."""
 
+import re
+
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QLineEdit, QWidget
 
-from .library import KnownTags, split_tags
+from .library import KnownTags, typed_tags
 
 STYLE = """
 SavePanel { background: #262b31; border: 1px solid #4a525c; border-radius: 6px; }
@@ -20,7 +22,7 @@ QLineEdit#tag { border: none; padding: 0 2px; background: transparent; }
 QLabel#box { background: #2b4257; color: #cfe6f7; border: 1px solid #4d7ea3;
              border-radius: 9px; padding: 1px 8px; }
 """
-KEYS = "<b>Tab</b> other field &nbsp; <b>Enter</b> save &nbsp; <b>Esc</b> cancel"
+KEYS = "<b>↑ ↓</b> other field &nbsp; <b>Enter</b> save &nbsp; <b>Esc</b> cancel"
 
 
 class TagField(QFrame):
@@ -43,7 +45,7 @@ class TagField(QFrame):
 
     def everything(self) -> list[str]:
         """The boxes, and what is being typed if anything."""
-        return list(dict.fromkeys([*self.values, *split_tags(self.edit.text())]))
+        return list(dict.fromkeys([*self.values, *typed_tags(self.edit.text())]))
 
     def add(self, tags: list[str]) -> None:
         self.values = list(dict.fromkeys([*self.values, *tags]))
@@ -54,10 +56,10 @@ class TagField(QFrame):
         self._rebuild()
 
     def _typed(self, text: str) -> None:
-        *finished, rest = text.replace(";", ",").split(",")
-        if finished:  # a comma was typed, or several tags were pasted
-            self.edit.setText(rest.lstrip())  # calls this again, without a comma
-            self.add(split_tags(",".join(finished)))
+        *finished, rest = re.split(r"[,;\s]", text)
+        if finished:  # a space or a comma was typed, or several tags were pasted
+            self.edit.setText(rest)  # calls this again, with nothing to split
+            self.add(typed_tags(" ".join(finished)))
         else:
             self.changed.emit()
 
@@ -177,19 +179,17 @@ class SavePanel(QFrame):
         if parts:
             parts.insert(0, "<b>Tab</b>" if typing else "Used before:")
         elif typing:
-            parts = ["<b>Tab</b> or <b>,</b> &nbsp;new tag"]
+            parts = ["<b>Space</b> or <b>,</b> &nbsp;new tag"]
         self._hint.setText(" &nbsp;".join(parts) or " ")
         if self.isVisible():
             self.place()  # the tags may need one line more, or less
 
-    def _finish_tag(self) -> bool:
-        """Tab: put the first suggestion in a box, or else what was typed."""
-        if not (self.tags.hasFocus() and self.tags.text().strip()):
-            return False
-        tags = self._suggestions()[:1] or split_tags(self.tags.text())
-        self.tags.clear()
-        self.chosen.add(tags)
-        return True
+    def _complete(self) -> None:
+        """Put the first suggestion in a box, if a tag is being typed."""
+        tags = self._suggestions()[:1]
+        if self.tags.text() and tags:
+            self.tags.clear()
+            self.chosen.add(tags)
 
     def eventFilter(self, field, event) -> bool:
         """True means "dealt with": the field doesn't get the key."""
@@ -210,11 +210,15 @@ class SavePanel(QFrame):
             # Not a repeat: the Enter that opened the panel may still be down.
             if not event.isAutoRepeat():
                 self.submitted.emit(self.name.text().strip(), self.chosen.everything())
-        elif key == Qt.Key.Key_Backtab or key == Qt.Key.Key_Tab and not self._finish_tag():
-            (self.tags if field is self.name else self.name).setFocus()
+        elif key == Qt.Key.Key_Tab and field is self.tags:
+            self._complete()
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Down):
+            self.tags.setFocus()
+        elif key in (Qt.Key.Key_Backtab, Qt.Key.Key_Up):
+            self.name.setFocus()
         elif key == Qt.Key.Key_Backspace and field is self.tags and not field.text():
             if not event.isAutoRepeat():  # held to delete text: stop at the boxes
                 self.chosen.remove_last()
-        elif key != Qt.Key.Key_Tab:
+        else:
             return False
         return True

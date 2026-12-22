@@ -576,7 +576,12 @@ def test_name_tags_and_save(save_window):
     finish(window)
     assert saved(window) == ["wasd-l.flac"]
     assert (window.folder / "drums" / "wasd-l.flac").is_symlink()
-    assert not window.panel.isVisible() and window._notice == "Saved: wasd-l.flac"
+    assert not window.panel.isVisible() and window._recap[1:] == [("Name", "wasd-l.flac"),
+                                                                    ("Tags", "drums, kick")]
+    assert window._recap[0] == ("Library", str(window.folder))
+    window.grab()
+    QTest.keyClick(window, Key.Key_W)  # hides it, and zooms as usual
+    assert not window._recap and window.view.span == 48000
     assert (window.selection.start, window.selection.end) == (10000, 90000)
     assert window._known_tags.suggest("k", []) == ["kick"]
 
@@ -600,10 +605,9 @@ def test_an_emptied_name_uses_the_default_one(save_window):
     assert saved(save_window) == ["take-0m00s.flac"]
 
 
-def test_tags_go_in_boxes(save_window, monkeypatch):
+def test_tags_go_in_boxes(save_window):
     window, chosen = save_window, save_window.panel.chosen
     QTest.keyClick(window, Key.Key_Return)
-    monkeypatch.setattr(window.panel.tags, "hasFocus", lambda: True)
     assert "Used before" in window.panel._hint.text()
     typed(window, "d", "tags")
     assert window.panel._hint.text().index("dusty") < window.panel._hint.text().index("drums")
@@ -612,8 +616,11 @@ def test_tags_go_in_boxes(save_window, monkeypatch):
     typed(window, "Drum,", "tags")  # a comma takes exactly what was typed
     assert chosen.values == ["dusty", "drum"]
     typed(window, "new", "tags")
-    key(window, Key.Key_Tab, "tags")
-    assert chosen.values == ["dusty", "drum", "new"]
+    key(window, Key.Key_Tab, "tags")  # Tab only completes, and there is nothing to
+    assert chosen.values == ["dusty", "drum"] and window.panel.tags.text() == "new"
+    key(window, Key.Key_Space, "tags")  # a space ends the tag, like a comma
+    key(window, Key.Key_Space, "tags")
+    assert chosen.values == ["dusty", "drum", "new"] and window.panel.tags.text() == ""
     typed(window, "x", "tags")
     key(window, Key.Key_Backspace, "tags")  # deletes the x
     assert len(chosen.values) == 3
@@ -628,12 +635,31 @@ def test_tags_go_in_boxes(save_window, monkeypatch):
     assert folders == ["a", "all", "b", "c", "drum", "dusty"]
 
 
+def test_keys_that_change_field(save_window, monkeypatch):
+    panel, went = save_window.panel, []
+    monkeypatch.setattr(panel.name, "setFocus", lambda: went.append("name"))
+    monkeypatch.setattr(panel.tags, "setFocus", lambda: went.append("tags"))
+    for field, which in (("name", Key.Key_Tab), ("tags", Key.Key_Tab), ("tags", Key.Key_Up),
+                         ("name", Key.Key_Down), ("tags", Key.Key_Backtab)):
+        key(save_window, which, field)
+    assert went == ["tags", "name", "tags", "name"]  # Tab does nothing in the tags
+
+
+def test_the_library_is_shown_from_the_home_folder(save_window, monkeypatch):
+    monkeypatch.setenv("HOME", str(save_window.folder.parent))
+    QTest.keyClick(save_window, Key.Key_Return)
+    key(save_window, Key.Key_Return)
+    finish(save_window)
+    assert save_window._recap[0] == ("Library", "~/library")
+    assert save_window._recap[2] == ("Tags", "none")
+
+
 def test_many_tags_take_several_lines(save_window):
     window = save_window
     window.resize(420, 400)
     QTest.keyClick(window, Key.Key_Return)
     before = window.panel.height()
-    window.panel.chosen.add([f"a long tag {i}" for i in range(6)])
+    window.panel.chosen.add([f"a-long-tag-{i}" for i in range(6)])
     boxes = [box.geometry() for box in window.panel.chosen._boxes]
     assert all(window.panel.chosen.rect().contains(box) for box in boxes)
     assert not any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i])
@@ -648,7 +674,9 @@ def test_a_disk_without_links_is_explained(save_window, monkeypatch):
     QTest.keyClick(save_window, Key.Key_Return)
     key(save_window, Key.Key_Return)
     finish(save_window)
-    assert "tag folders couldn't be made" in save_window._notice
+    assert "can't hold the tag folders" in save_window._recap[-1][1]
+    save_window.resize(420, 260)
+    save_window.grab()
     assert saved(save_window) == ["take-0m00s.flac"]
 
 
