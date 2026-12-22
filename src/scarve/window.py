@@ -218,7 +218,6 @@ class Window(QWidget):
             self.loop = not self.loop
             if self._player and self._player.can_loop:
                 self._player.loop = self.loop
-            self._say("Loop on" if self.loop else "Loop off")
         elif self.playing and action in ("play", "cancel"):
             self._stop_playing()
         elif action == "play":
@@ -758,14 +757,14 @@ class Window(QWidget):
             x = self._text(painter, x + 5, area, meaning, TEXT_DIM, 12) + 18
 
     def _draw_messages(self, painter: QPainter, waves: QRectF) -> None:
-        """"Loop on" in the top right corner, anything else at the bottom."""
-        if self.loop:
-            self._draw_label(painter, "Loop on", SELECTED, right=waves.right() - 8,
-                             top=waves.top() + 6)
+        """"Loop on" or "Loop off" in the top right corner, anything else at the bottom."""
+        self._draw_label(painter, "Loop on" if self.loop else "Loop off",
+                         SELECTED if self.loop else TEXT_DIM,
+                         right=waves.right() - 8, top=waves.top() + 6)
         text = self._notice
         if not text and self._waiting and time.monotonic() - self._waiting[2] > 0.3:
             text = f"Preparing the sound: {self._prepared.progress:.0%} (Esc to cancel)"
-        if text and text != "Loop on":  # that one is already shown
+        if text:
             self._draw_label(painter, text, TEXT, top=waves.bottom() - 34)
 
     def _draw_label(self, painter, text: str, colour: QColor, top: float,

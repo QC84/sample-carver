@@ -55,7 +55,7 @@ frame around the part you are looking at.
 | `Space` | Play from Start to End. While playing: stop |
 | `Shift`+`Space` | Play from the cursor, the white line where you last stopped |
 | `Ctrl`+`Space` | Play the last 2 seconds, once |
-| `L` | Turn loop mode on or off, also while playing |
+| `L` | Turn loop mode on or off, also while playing. The top right corner always says which |
 | `Esc` | Stop playing |
 | `Enter` | Save the sample: asks for a name and tags |
 | `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |

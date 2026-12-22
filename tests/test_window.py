@@ -499,6 +499,19 @@ def test_loop_mode(play_window):
     assert window.loop and not player.loop  # Ctrl+Space plays once, whatever happens
 
 
+def test_loop_on_and_off_are_always_shown_at_the_same_place(play_window, monkeypatch):
+    window, drawn = play_window, []
+    monkeypatch.setattr(window, "_draw_label", lambda painter, text, colour, **where:
+                        drawn.append((text, where)))
+    window.grab()
+    QTest.keyClick(window, Key.Key_L)
+    window.grab()
+    QTest.keyClick(window, Key.Key_L)
+    window.grab()
+    assert [text for text, _ in drawn] == ["Loop off", "Loop on", "Loop off"]  # and nothing else
+    assert drawn[0][1] == drawn[1][1] == drawn[2][1]
+
+
 def test_the_prepared_slice_is_used_again_until_a_marker_moves(play_window):
     window = play_window
     first = play(window).sound
