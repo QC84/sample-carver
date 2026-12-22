@@ -22,8 +22,6 @@ make check                          # ruff + pytest, in .venv; no sound card nee
 ## Direction
 
 - Very targeted, not all-purpose.
-- Speed is the point: few keystrokes, no mouse.
-- What users see is in plain words, with no internal tool names.
 
 ## Quentin's test machine
 
