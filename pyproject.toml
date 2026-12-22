@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]  # 77+ understands the SPDX `license` string below
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scarve"
+dynamic = ["version"]  # read from scarve/__init__.py, so it is written once
+description = "Carve tagged samples out of audio recordings, from the keyboard."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = []  # each library is added by the PR that first uses it
+
+[project.optional-dependencies]
+# `pip install .[dev]` adds the tools used by the tests and CI.
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+# Installing the package creates a `scarve` command that calls cli.main().
+scarve = "scarve.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "scarve.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+# On top of ruff's defaults: flag `except Exception` (BLE), so each one
+# needs a reason in a `# noqa: BLE001` comment.
+extend-select = ["BLE"]

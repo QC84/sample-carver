@@ -1,0 +1,30 @@
+# Runs on every pull request, and on main after a merge. GitHub shows a ✓ or ✗.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: CI only needs to read the code.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 3.11 = oldest we support (pyproject), 3.13 = what Debian 13 ships.
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      # Installs scarve plus the [dev] extras (pytest, ruff) from pyproject.toml.
+      - run: pip install '.[dev]'   # quoted so the shell never treats [dev] as a pattern
+      - name: Lint
+        run: ruff check .
+      - name: Tests
+        run: pytest -v
