@@ -6,6 +6,7 @@ call moves or zooms a little: that is what makes it smooth.
 """
 
 import math
+import sys
 import time
 
 import numpy as np
@@ -13,6 +14,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from .playback import Player, Prepared
 from .recording import Recording, RecordingError
 from .selection import Selection, View
 from .usage import CpuMeter, human, used_ram
@@ -28,6 +30,9 @@ ZOOM_RATE, ZOOM_RATE_SLOW, ZOOM_RATE_FAST = 3.0, 0.75, 8.0
 SETTLE_SECONDS = 0.12  # the view slides to the marker's zone in about 3 times this
 TICK_MS = 16
 USAGE_MS = 1000  # how often the CPU and RAM figures change
+PLAY_MS = 33     # how often the playback cursor moves
+LAST_SECONDS = 2.0  # what Ctrl+Space plays
+NOTICE_MS, ERROR_MS = 2500, 8000  # how long a message stays
 
 KEYS = {
     Qt.Key.Key_A: "left", Qt.Key.Key_Left: "left",
@@ -36,16 +41,20 @@ KEYS = {
     Qt.Key.Key_S: "zoom out", Qt.Key.Key_Down: "zoom out",
     Qt.Key.Key_K: "slow", Qt.Key.Key_I: "fast", Qt.Key.Key_U: "reset",
     Qt.Key.Key_Tab: "switch", Qt.Key.Key_Backtab: "switch",
-    Qt.Key.Key_Escape: "cancel",
+    Qt.Key.Key_Escape: "cancel", Qt.Key.Key_Space: "play", Qt.Key.Key_L: "loop",
 }
 HINTS = [("Tab", "other marker"), ("A D", "move"), ("W S", "zoom"),
-         ("K I", "slow, fast"), ("I+U", "reset"), ("Ctrl+Q", "quit")]
+         ("Space", "play"), ("L", "loop"), ("K I", "slow, fast"), ("I+U", "reset"),
+         ("Ctrl+Q", "quit")]
+HINTS_PLAYING = [("Space", "stop"), ("L", "loop"), ("W S", "zoom"), ("K I", "slow, fast"),
+                 ("Ctrl+Q", "quit")]
 
 BACKGROUND, LANE, BAR = QColor("#14171b"), QColor("#191d22"), QColor("#1c2025")
 WAVE, WAVE_OUTSIDE = QColor("#6fb7e8"), QColor("#38464f")
 ZERO_LINE, SHADE = QColor("#39424b"), QColor(0, 0, 0, 100)
 TEXT, TEXT_DIM = QColor("#dfe4ea"), QColor("#98a2ad")
 SELECTED, UNSELECTED = QColor("#ffb347"), QColor("#a9b2bc")
+CURSOR, BOX, BOX_EDGE = QColor("#ffffff"), QColor("#262b31"), QColor("#4a525c")
 
 WAVE_HEIGHT = 0.95  # share of its lane the loudest possible sound fills
 OVERVIEW_H, FLAGS_H, STATUS_H, HINTS_H = 40, 24, 42, 32
@@ -95,6 +104,13 @@ class Window(QWidget):
         self._last_tick = 0.0
         self._exact = 0.0                # position, with the part under one frame
         self._pictures: dict = {}        # waveforms already drawn, see _picture
+        self.loop = False
+        self.cursor: int | None = None  # where playback is or was stopped; None = at Start
+        self._prepared: Prepared | None = None  # kept, to play it again at once
+        self._player: Player | None = None      # only while playing
+        # Asked for, but the slice isn't ready yet: (first frame, loop allowed, since when)
+        self._waiting: tuple[int, bool, float] | None = None
+        self._notice = ""
 
         self.setWindowTitle(f"{recording.path.name} - scarve")
         self.setMinimumSize(420, 260)
@@ -107,6 +123,10 @@ class Window(QWidget):
         self._usage_timer = QTimer(self, interval=USAGE_MS)
         self._usage_timer.timeout.connect(self._refresh_usage)
         self._usage_timer.start()
+        self._play_timer = QTimer(self, interval=PLAY_MS)
+        self._play_timer.timeout.connect(self._follow_playback)
+        self._notice_timer = QTimer(self, singleShot=True)
+        self._notice_timer.timeout.connect(self._clear_notice)
         self.loader = Loader(recording, self)
         self.loader.progress.connect(self._on_progress)
         self.loader.failed.connect(self._on_failed)
@@ -131,6 +151,10 @@ class Window(QWidget):
     def closeEvent(self, event) -> None:
         self._timer.stop()
         self._usage_timer.stop()
+        self._stop_playing()
+        if self._prepared:
+            self._prepared.close()
+            self._prepared = None
         self.loader.requestInterruption()
         self.loader.wait()
         super().closeEvent(event)
@@ -148,20 +172,35 @@ class Window(QWidget):
     def keyPressEvent(self, event) -> None:
         if event.isAutoRepeat():  # a held key "types" again and again
             return
+        action = KEYS.get(event.key())
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.key() == Qt.Key.Key_Q:
                 self.close()
-            return
-        action = KEYS.get(event.key())
+            if action != "play":
+                return
         if action is None or self.selection is None:
             return
         self._held.add(event.key())
         if self.asking_reset:
             if action == "slow":
                 self.selection.reset()
+                self.cursor = None
                 self.view.show_all()
             if action in ("slow", "cancel"):
                 self.asking_reset = False
+        elif action == "loop":
+            self.loop = not self.loop
+            if self._player and self._player.can_loop:
+                self._player.loop = self.loop
+            self._say("Loop on" if self.loop else "Loop off")
+        elif self.playing and action in ("play", "cancel"):
+            self._stop_playing()
+        elif action == "play":
+            self._play(event.modifiers())
+        elif self.playing and (action in ("left", "right", "switch") or (
+                self._is_held("fast") and self._is_held("reset"))):
+            self._say("Playing: Space or Esc to stop" if self._player
+                      else "Preparing the sound: Space or Esc to cancel")
         elif self._is_held("fast") and self._is_held("reset"):
             self._stop()
             self.asking_reset = True
@@ -185,7 +224,7 @@ class Window(QWidget):
         if self._moving and not self._is_held(self._moving):
             other = "left" if self._moving == "right" else "right"
             self._moving = None
-            if self._is_held(other):  # both were down: carry on with this one
+            if self._is_held(other) and not self.playing:  # both were down: carry on
                 self._start_moving(other)
         if self._zooming and not self._is_held(self._zooming):
             other = "zoom in" if self._zooming == "zoom out" else "zoom out"
@@ -210,6 +249,78 @@ class Window(QWidget):
         if self._is_held("slow"):
             return slow
         return fast if self._is_held("fast") else normal
+
+    # ---- playing -----------------------------------------------------------
+
+    @property
+    def playing(self) -> bool:
+        """Also while the slice is being prepared: the markers can't move."""
+        return bool(self._player or self._waiting)
+
+    def _play(self, modifiers) -> None:
+        start, end = self.selection.start, self.selection.end
+        origin, can_loop = start, True
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            origin = max(start, end - round(LAST_SECONDS * self.recording.rate))
+            can_loop = False
+        elif modifiers & Qt.KeyboardModifier.ShiftModifier and self.cursor is not None:
+            origin = self.cursor
+        self._moving = None
+        self._clear_notice()
+        old = self._prepared
+        if not old or old.error or (old.start, old.end) != (start, end):
+            if old:
+                old.close()  # first, to free its disk space
+            self._prepared = Prepared(self.recording, start, end)
+        self.cursor = origin
+        self._waiting = origin, can_loop, time.monotonic()
+        self._play_timer.start()
+        self._follow_playback()
+
+    def _follow_playback(self) -> None:
+        """Called about 30 times a second: see how the sound is doing."""
+        if self._waiting:
+            origin, can_loop, _ = self._waiting
+            if self._prepared.error:
+                self._say(self._prepared.error, ERROR_MS)
+                self._stop_playing()
+            elif self._prepared.ready:
+                self._waiting = None
+                self._player = Player(self._prepared, origin, self.loop, can_loop)
+        elif self._player and self._player.finished:
+            error, detail = self._player.error, self._player.detail
+            self._stop_playing()
+            if error:
+                print(detail, file=sys.stderr)  # the technical part, for the terminal
+                self._say(error, ERROR_MS)
+            else:
+                self.cursor = None  # played to the end: back to Start
+        elif self._player:
+            self.cursor = self._player.position
+        self.update()
+
+    def _stop_playing(self) -> None:
+        self._play_timer.stop()
+        if self._waiting and not self._prepared.ready:
+            self._prepared.close()
+            self._prepared = None
+        self._waiting = None
+        if self._player:
+            self.cursor = self._player.position
+            self._player.stop()
+            self._player = None
+            self._clear_notice()
+
+    def _say(self, text: str, ms: int = NOTICE_MS) -> None:
+        """Show a message in the window for a moment."""
+        self._notice = text
+        self._notice_timer.start(ms)
+        self.update()
+
+    def _clear_notice(self) -> None:
+        self._notice = ""
+        self._notice_timer.stop()
+        self.update()
 
     # ---- moving the selected marker, and zooming ---------------------------
 
@@ -291,6 +402,9 @@ class Window(QWidget):
         sign = 1 if self._moving == "right" else -1
         self._exact = max(low, min(high, self._exact + sign * frames))
         self.selection.move_to(round(self._exact))
+        if self.cursor is not None and not (
+                self.selection.start <= self.cursor < self.selection.end):
+            self.cursor = None
         self._follow()
 
     def _stop(self) -> None:
@@ -317,7 +431,9 @@ class Window(QWidget):
         self._draw_waves(painter, waves)
         self._draw_markers(painter, waves)
         self._draw_status(painter, QRectF(0, waves.bottom(), width, STATUS_H))
-        self._draw_bottom(painter, QRectF(0, height - HINTS_H, width, HINTS_H), HINTS)
+        self._draw_bottom(painter, QRectF(0, height - HINTS_H, width, HINTS_H),
+                          HINTS_PLAYING if self.playing else HINTS)
+        self._draw_messages(painter, waves)
         if self.asking_reset:
             self._draw_question(painter, waves)
 
@@ -337,6 +453,8 @@ class Window(QWidget):
             painter.setPen(QPen(TEXT, 1.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(frame)
+        if self.cursor is not None:
+            painter.fillRect(QRectF(self.cursor * scale, 0, 1.5, area.height()), CURSOR)
 
     def _draw_waves(self, painter: QPainter, area: QRectF) -> None:
         """One lane per channel."""
@@ -458,6 +576,9 @@ class Window(QWidget):
             painter.drawRect(flag)
             painter.setPen(BACKGROUND if selected else colour)
             painter.drawText(flag, Qt.AlignmentFlag.AlignCenter, label)
+        if self.cursor is not None:
+            painter.fillRect(QRectF(self._x(self.cursor) - 0.75, waves.top(), 1.5,
+                                    waves.height()), CURSOR)
 
     def _draw_status(self, painter: QPainter, area: QRectF) -> None:
         rate, chosen = self.recording.rate, self.selection.selected
@@ -491,11 +612,37 @@ class Window(QWidget):
             x = self._text(painter, x, area, key, TEXT, 12, bold=True)
             x = self._text(painter, x + 5, area, meaning, TEXT_DIM, 12) + 18
 
+    def _draw_messages(self, painter: QPainter, waves: QRectF) -> None:
+        """"Loop on" in the top right corner, anything else at the bottom."""
+        if self.loop:
+            self._draw_label(painter, "Loop on", SELECTED, right=waves.right() - 8,
+                             top=waves.top() + 6)
+        text = self._notice
+        if not text and self._waiting and time.monotonic() - self._waiting[2] > 0.3:
+            text = f"Preparing the sound: {self._prepared.progress:.0%} (Esc to cancel)"
+        if text and text != "Loop on":  # that one is already shown
+            self._draw_label(painter, text, TEXT, top=waves.bottom() - 34)
+
+    def _draw_label(self, painter, text: str, colour: QColor, top: float,
+                    right: float | None = None) -> None:
+        """A small box, against `right` or else in the middle of the window."""
+        metrics = QFontMetricsF(self._font(13))
+        text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, self.width() - 40)
+        box = QRectF(0, top, metrics.horizontalAdvance(text) + 20, 26)
+        if right is None:
+            box.moveLeft((self.width() - box.width()) / 2)
+        else:
+            box.moveRight(right)
+        painter.setPen(QPen(BOX_EDGE, 1))
+        painter.setBrush(BOX)
+        painter.drawRoundedRect(box, 5, 5)
+        self._text(painter, box.left() + 10, box, text, colour, 13)
+
     def _draw_question(self, painter: QPainter, waves: QRectF) -> None:
         box = QRectF(0, 0, 380, 112)
         box.moveCenter(QPointF(self.width() / 2, max(60.0, waves.center().y())))
-        painter.setPen(QPen(QColor("#4a525c"), 1))
-        painter.setBrush(QColor("#262b31"))
+        painter.setPen(QPen(BOX_EDGE, 1))
+        painter.setBrush(BOX)
         painter.drawRoundedRect(box, 6, 6)
         line = QRectF(box.left(), box.top() + 10, box.width(), 30)
         x = box.left() + 22

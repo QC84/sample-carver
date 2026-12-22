@@ -62,7 +62,7 @@ def test_asks_before_opening(make_file, shown, monkeypatch, capsys, answer, open
     assert cli.main([str(make_file())]) == (0 if opens else 1)
     assert bool(shown) == opens
     out = capsys.readouterr().out
-    assert "about 100 MB of RAM" in out and "CPU" in out
+    assert "about 100 MB of RAM" in out and "CPU" in out and "Disk: about 16 MB" in out
 
 
 @pytest.mark.parametrize("key", [EOFError, KeyboardInterrupt])

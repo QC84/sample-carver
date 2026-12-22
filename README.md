@@ -6,13 +6,14 @@ mouse: mark the start and end, listen to the loop, save with a name and tags.
 It is the companion of [scatch](https://github.com/QC84/sample-catcher), which
 records what your computer is playing.
 
-**Early days:** you can open a recording and place Start and End. Listening
-comes next, then saving and tagging.
+**Early days:** you can open a recording, place Start and End, and listen.
+Saving and tagging come next.
 
 ## Install (Debian 13)
 
 ```sh
-sudo apt install pipx libxcb-cursor0   # the second one is only used on X11
+# libxcb-cursor0 is only used on X11; pulseaudio-utils plays the sound (scatch uses it too)
+sudo apt install pipx libxcb-cursor0 pulseaudio-utils
 git clone https://github.com/QC84/sample-carver.git
 cd sample-carver
 pipx install .
@@ -41,6 +42,11 @@ frame around the part you are looking at.
 | `A` `D` or `←` `→` | Hold to move the selected marker |
 | `W` `S` or `↑` `↓` | Tap for one step of zoom around the selected marker, hold to zoom smoothly |
 | `K` / `I` | Hold with the keys above to go slower / faster |
+| `Space` | Play from Start to End. While playing: stop |
+| `Shift`+`Space` | Play from the cursor, the white line where you last stopped |
+| `Ctrl`+`Space` | Play the last 2 seconds, once |
+| `L` | Turn loop mode on or off, also while playing |
+| `Esc` | Stop playing |
 | `I`+`U` | Put both markers back at the ends: `K` confirms, `Esc` cancels |
 | `Ctrl`+`Q` | Quit |
 
@@ -49,6 +55,13 @@ frame around the part you are looking at.
 - While you move or zoom, the view follows: Start stays in the first third of the
   window and End in the last third, so you see the sound that matters. Near the
   ends of the recording, or fully zoomed out, the marker can go further.
+- While it plays, the markers are locked. Zooming still works.
+- scarve prepares the whole slice before playing it, so that nothing can make the
+  sound stutter. A long slice takes a few seconds, and is then ready to be played
+  again until you move a marker. It goes in a temporary file in `~/.cache/scarve`,
+  about 17 MB per minute. You won't see it there: it has no name, so that it
+  disappears by itself when scarve quits, even after a crash.
+- scatch records what the computer plays, so also what you play in scarve.
 - scarve opens FLAC and WAV files, mono or stereo, and never changes them.
 
 ## Run the tests
