@@ -109,13 +109,18 @@ press a key. `Enter` only closes it, any other key also does its usual work.
 
 ### Your library
 
-A sample called `dusty break` with the tags `drums` and `lofi` gives:
+A sample called `dusty break` with the tags `drums` and `dusty` gives:
 
 ```
 library/all/dusty-break.flac       the sample
 library/drums/dusty-break.flac     a link to it
-library/lofi/dusty-break.flac      another link
+library/dusty/dusty-break.flac     another link
 ```
+
+Here is a library of four samples in Dolphin, KDE's file manager. The names in italics
+are links, and the right column says where each one leads:
+
+![Dolphin shows the folders all, ambient, drums and dusty. The four samples are in all, the other folders hold links to them](demo/library.png)
 
 To find your drums again, open the `drums` folder. The links take no space, and
 opening one opens the sample. The tags are also written inside the sample (as genre),
@@ -209,3 +214,5 @@ Do this when the window changes. It takes less than a minute. The script,
 temporary library: nothing opens on your screen, no sound is played, and your samples
 aren't touched. The text looks a little different from one computer to another,
 because it uses your fonts.
+
+The picture of Dolphin, `demo/library.png`, isn't made by this script.
