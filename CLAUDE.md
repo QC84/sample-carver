@@ -1,10 +1,11 @@
 # scarve (repo: sample-carver)
 
 Turns recordings made by scatch (github.com/QC84/sample-catcher) into a clean
-library of tagged samples that are easy to find again. Keyboard only, in the
-terminal. Python 3.11+, Linux with PipeWire. See README.md for usage.
+library of tagged samples that are easy to find again. A small window used only
+from the keyboard. Python 3.11+, Linux with PipeWire. See README.md for usage.
 
-**This file is a draft that grows with the code.** Only the repo setup exists.
+**This file is a draft that grows with the code.** Listening, saving and tagging
+don't exist yet.
 A design decision is written here by the PR that codes it, once Quentin has
 tried it, not before.
 
@@ -12,12 +13,21 @@ tried it, not before.
 
 ```sh
 pipx install --force --editable .   # once: the `scarve` command then runs this folder's code
-make check                          # ruff + pytest, in .venv; no sound card needed
-.venv/bin/pytest -q tests/test_cli.py   # one file
+make check                          # ruff + pytest, in .venv; no screen needed
+.venv/bin/pytest -q tests/test_window.py   # one file
 ```
 
 - Reinstall only if `pyproject.toml` changed.
 - CI runs the same lint and tests on Python 3.11 and 3.13 (Debian 13's version).
+- Tests send real key events to a window drawn in memory. How smooth it feels,
+  and Wayland or X11 themselves, need checking by hand.
+
+## Architecture
+
+`cli.py` checks the file and opens the window. `recording.py` reads the file,
+`selection.py` holds the markers, the zoom and the snapping, `window.py` draws
+and handles the keys. How the keys feel is set by the constants at the top of
+`window.py`.
 
 ## Direction
 

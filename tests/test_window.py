@@ -1,0 +1,218 @@
+"""Real key events on a real window, drawn in memory. Time is simulated:
+the tests stop the window's timer and call tick() themselves."""
+
+import time
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QFocusEvent, QKeyEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from scarve import window as window_module
+from scarve.recording import Recording
+from scarve.window import Window, clock
+
+Key = Qt.Key
+
+
+@pytest.fixture(scope="session")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def open_window(app, make_file):
+    windows = []
+
+    def open_(path=None):
+        window = Window(Recording(path or make_file()))
+        windows.append(window)
+        window.show()
+        deadline = time.monotonic() + 5
+        while not (window.selection or window.error):
+            assert time.monotonic() < deadline, "the file was never read"
+            QTest.qWait(5)  # lets Qt deliver the loader's signals
+        window._timer.timeout.disconnect()
+        return window
+    yield open_
+    for window in windows:
+        window.close()
+
+
+def hold(window, key, seconds):
+    """Press a key and let `seconds` of movement go by, at full speed."""
+    QTest.keyPress(window, key)
+    for _ in range(round(seconds * 50)):
+        window.tick(0.02, held_for=1.0)
+
+
+def test_holding_moves_and_speeds_differ(open_window):
+    window = open_window()
+    moved = {}
+    for name, speed_key in (("slow", Key.Key_K), ("normal", None), ("fast", Key.Key_I)):
+        window.selection.reset()
+        if speed_key:
+            QTest.keyPress(window, speed_key)
+        hold(window, Key.Key_D, 0.4)
+        moved[name] = window.selection.start
+        QTest.keyRelease(window, Key.Key_D)
+        if speed_key:
+            QTest.keyRelease(window, speed_key)
+    assert moved["normal"] == pytest.approx(9600, rel=0.05)  # 0.4 s of the 4 s crossing
+    assert moved["slow"] == pytest.approx(960, rel=0.1)
+    assert moved["fast"] == pytest.approx(38400, rel=0.05)
+
+
+def test_arrows_do_the_same_as_letters(open_window):
+    window = open_window()
+    hold(window, Key.Key_Right, 0.4)
+    assert window.selection.start > 5000
+    QTest.keyRelease(window, Key.Key_Right)
+    QTest.keyClick(window, Key.Key_Up)
+    assert window.view.span == 48000
+
+
+def test_repeated_key_events_are_ignored(open_window):
+    window = open_window()
+    QTest.keyPress(window, Key.Key_W)
+    repeat = QKeyEvent(QEvent.Type.KeyPress, Key.Key_W, Qt.KeyboardModifier.NoModifier, "w", True)
+    QApplication.sendEvent(window, repeat)
+    assert window.view.span == 48000  # one step of zoom, not two
+    hold(window, Key.Key_D, 0.1)
+    release = QKeyEvent(QEvent.Type.KeyRelease, Key.Key_D, Qt.KeyboardModifier.NoModifier, "d", True)
+    QApplication.sendEvent(window, release)
+    assert window._moving == "right"
+
+
+def test_letting_go_snaps_but_not_with_k_or_i(open_window, monkeypatch):
+    window = open_window()
+    monkeypatch.setattr(window_module, "snap", lambda rec, position, *_: position + 7)
+    hold(window, Key.Key_D, 0.2)
+    before = window.selection.start
+    QTest.keyRelease(window, Key.Key_D)
+    assert window.selection.start == before + 7
+
+    QTest.keyPress(window, Key.Key_K)
+    hold(window, Key.Key_D, 0.2)
+    before = window.selection.start
+    QTest.keyRelease(window, Key.Key_K)  # K first, D just after
+    QTest.keyRelease(window, Key.Key_D)
+    assert window.selection.start == before
+
+
+def test_tab_switches_and_start_cannot_pass_end(open_window):
+    window = open_window()
+    QTest.keyClick(window, Key.Key_Tab)
+    assert window.selection.selected == "end"
+    hold(window, Key.Key_A, 10)
+    assert (window.selection.start, window.selection.end) == (0, 1)
+    QTest.keyRelease(window, Key.Key_A)
+    assert (window.selection.start, window.selection.end) == (0, 1)
+
+
+def test_opposite_keys_the_last_one_wins(open_window):
+    window = open_window()
+    hold(window, Key.Key_D, 0.4)
+    hold(window, Key.Key_A, 0.1)
+    assert window._moving == "left"
+    QTest.keyRelease(window, Key.Key_A)  # D is still down
+    assert window._moving == "right"
+
+
+def test_losing_the_keyboard_stops_the_marker(open_window):
+    window = open_window()
+    hold(window, Key.Key_D, 0.1)
+    QApplication.sendEvent(window, QFocusEvent(QEvent.Type.FocusOut))
+    assert window._moving is None and not window._timer.isActive() and not window._held
+
+
+def test_zoom_steps(open_window):
+    window = open_window()
+    QTest.keyPress(window, Key.Key_K)
+    QTest.keyClick(window, Key.Key_W)
+    assert window.view.span == 96000 / 1.25
+    QTest.keyRelease(window, Key.Key_K)
+    QTest.keyPress(window, Key.Key_I)
+    QTest.keyClick(window, Key.Key_W)
+    assert window.view.span == 96000 / 1.25 / 8
+
+
+@pytest.mark.parametrize("first, second", [(Key.Key_I, Key.Key_U), (Key.Key_U, Key.Key_I)])
+def test_reset_asks_first(open_window, first, second):
+    window = open_window()
+    window.selection.move_to(5000)
+    QTest.keyClick(window, Key.Key_W)
+    for answer in (Key.Key_Escape, Key.Key_K):
+        QTest.keyPress(window, first)
+        QTest.keyPress(window, second)
+        QTest.keyRelease(window, first)
+        QTest.keyRelease(window, second)
+        assert window.asking_reset
+        window.grab()  # the question can be drawn
+        QTest.keyClick(window, Key.Key_D)  # other keys do nothing meanwhile
+        assert window.selection.start == 5000
+        QTest.keyClick(window, answer)
+        assert not window.asking_reset
+        assert window.selection.start == (5000 if answer == Key.Key_Escape else 0)
+    assert window.view.span == 96000
+
+
+def test_ctrl_q_closes(open_window):
+    window = open_window()
+    QTest.keyClick(window, Key.Key_Q)
+    assert window.isVisible()
+    QTest.keyClick(window, Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
+    assert not window.isVisible()
+
+
+def test_draws_at_every_zoom_and_size(open_window, make_file):
+    noise = np.random.default_rng(1).uniform(-1, 1, 70000)
+    for path in (None, make_file("mono.wav", noise), make_file("tiny.wav", np.zeros((1, 2)))):
+        window = open_window(path)
+        for size in ((420, 260), (1600, 900)):
+            window.resize(*size)
+            for key in [Key.Key_W] * 15 + [Key.Key_Tab] + [Key.Key_S] * 15:
+                QTest.keyClick(window, key)
+                assert not window.grab().isNull()
+
+
+def test_file_without_sound_closes_with_a_reason(open_window, make_file):
+    window = open_window(make_file("none.wav", np.zeros((0, 2))))
+    assert "no sound" in window.error
+    assert not window.isVisible()
+
+
+def test_clock():
+    assert clock(72.5) == "1:12.500"
+    assert clock(59.9996) == "1:00.000"
+    assert clock(3600) == "60:00.000"
+
+
+def test_loud_noise_is_drawn_quickly_at_every_zoom(open_window, make_file):
+    # Found by measuring: letting Qt draw the line took 0.8 s per picture.
+    noise = np.random.default_rng(1).uniform(-1, 1, (200000, 2))
+    window = open_window(make_file("noise.wav", noise))
+    window.resize(1600, 900)
+    window.selection.move_to(100000)
+    slowest = 0.0
+    while window.view.span > 64:
+        QTest.keyClick(window, Key.Key_W)
+        started = time.perf_counter()
+        window.grab()
+        slowest = max(slowest, time.perf_counter() - started)
+    assert slowest < 0.25  # normally about 0.01; generous for a busy machine
+
+
+def test_sharp_again_after_scrolling(open_window, monkeypatch):
+    window = open_window()
+    monkeypatch.setattr(window, "devicePixelRatioF", lambda: 2.0)
+    for _ in range(4):
+        QTest.keyClick(window, Key.Key_W)
+    hold(window, Key.Key_D, 5)  # long enough to scroll
+    window.grab()
+    assert window._pictures[0][0][2] == window.width()
+    QTest.keyRelease(window, Key.Key_D)
+    window.grab()
+    assert window._pictures[0][0][2] == 2 * window.width()

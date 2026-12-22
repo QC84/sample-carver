@@ -1,19 +1,72 @@
-"""The `scarve` command. For now it only knows --version and --help."""
+"""The `scarve` command: checks the file, then opens the window."""
 
 import argparse
+import ctypes
+import os
+import signal
 import sys
+from pathlib import Path
 
 from . import __version__
+
+
+def screen_problem() -> str | None:
+    """Why a window can't open here, or None. Qt itself would just crash."""
+    if os.environ.get("QT_QPA_PLATFORM"):  # someone chose; the tests do
+        return None
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    if not os.environ.get("DISPLAY"):
+        return "scarve opens a window, so it must be started from your desktop."
+    try:
+        ctypes.CDLL("libxcb-cursor.so.0")  # Qt needs it on X11 only
+    except OSError:
+        return ("scarve needs one more package to open a window on X11:\n"
+                "sudo apt install libxcb-cursor0")
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="scarve",
         description="Carve tagged samples out of audio recordings, from the keyboard.",
-        epilog="Early days: opening a recording isn't possible yet.")
+        epilog="Early days: you can place Start and End, but not listen or save yet.")
+    p.add_argument("file", type=Path, nargs="?", help="the FLAC or WAV recording to open")
     p.add_argument("--version", action="version", version=f"scarve {__version__}")
-    p.parse_args(argv)  # --version, --help and unknown options exit here
-    p.print_help()
+    args = p.parse_args(argv)
+    if args.file is None:
+        p.print_help()
+        return 0
+
+    # Imported here so that --version and --help stay instant.
+    from .recording import Recording, RecordingError
+    try:
+        recording = Recording(args.file)
+    except RecordingError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if problem := screen_problem():
+        print(problem, file=sys.stderr)
+        return 1
+    return show(recording)
+
+
+def show(recording) -> int:
+    from PySide6.QtWidgets import QApplication
+
+    from .window import Window
+    # Ctrl+C in the terminal: let the system end scarve at once. Python's own
+    # handling would wait until Qt gives it a turn.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    app = QApplication.instance() or QApplication(["scarve"])
+    app.setApplicationName("scarve")
+    app.setDesktopFileName("scarve")
+    window = Window(recording)
+    window.show()
+    app.exec()  # returns once the window is closed
+    if window.error:
+        print(window.error, file=sys.stderr)
+        return 1
     return 0
 
 
