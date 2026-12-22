@@ -32,7 +32,9 @@ pipx install --force .
 
 ## Use
 
-> **GIF to come:** placing Start and End, then listening to the loop.
+![Recording of the window: Start and End are moved around four seconds of drums, first roughly, then slowly with K, and the slice plays in a loop](demo/mark-and-listen.gif)
+
+The light bar with the keys isn't part of scarve: it is only there to show what is pressed.
 
 ```sh
 scarve ~/Samples/scatch-20261222-000330.flac --dir ~/Samples/library
@@ -84,7 +86,7 @@ frame around the part you are looking at.
 
 ### Saving and tags
 
-> **GIF to come:** saving a sample with a name and tags.
+![Recording of the window: the slice is named dusty break, gets the tags drums and dusty, and a recap shows that it is saved](demo/save-and-tag.gif)
 
 `Enter` opens a panel with a name already filled in: type to replace it, or press
 `Enter` again to save at once.
@@ -107,13 +109,18 @@ press a key. `Enter` only closes it, any other key also does its usual work.
 
 ### Your library
 
-A sample called `dusty break` with the tags `drums` and `lofi` gives:
+A sample called `dusty break` with the tags `drums` and `dusty` gives:
 
 ```
 library/all/dusty-break.flac       the sample
 library/drums/dusty-break.flac     a link to it
-library/lofi/dusty-break.flac      another link
+library/dusty/dusty-break.flac     another link
 ```
+
+Here is a library of four samples in Dolphin, KDE's file manager. The names in italics
+are links, and the right column says where each one leads:
+
+![Dolphin shows the folders all, ambient, drums and dusty. The four samples are in all, the other folders hold links to them](demo/library.png)
 
 To find your drums again, open the `drums` folder. The links take no space, and
 opening one opens the sample. The tags are also written inside the sample (as genre),
@@ -194,3 +201,18 @@ The first run creates a `.venv` folder and installs scarve into it with its
 dev tools (this needs `sudo apt install make python3-venv`); later runs reuse
 it. `make clean` deletes it. GitHub Actions runs the same two checks on every
 pull request (`.github/workflows/ci.yml`).
+
+## Regenerate the GIFs
+
+```sh
+sudo apt install ffmpeg   # once
+make demo                 # records demo/mark-and-listen.gif and demo/save-and-tag.gif
+```
+
+Do this when the window changes. It takes less than a minute. The script,
+`demo/record.py`, draws scarve's real window in memory, with made-up music and a
+temporary library: nothing opens on your screen, no sound is played, and your samples
+aren't touched. The text looks a little different from one computer to another,
+because it uses your fonts.
+
+The picture of Dolphin, `demo/library.png`, isn't made by this script.
