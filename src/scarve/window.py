@@ -64,10 +64,6 @@ CURSOR, BOX, BOX_EDGE = QColor("#ffffff"), QColor("#262b31"), QColor("#4a525c")
 
 LANE_GAP = 6  # between the boxes of the two channels
 COVER_STEPS = 16  # shades between "outside the wave" and "inside", for smooth edges
-SHIFT_STEPS = 15  # places a bar can have between two pixels
-# How see-through each number of _cover() is. 16 x 15 = 240 is solid.
-ALPHAS = [step * 255 // (COVER_STEPS * SHIFT_STEPS) << 24
-          for step in range(COVER_STEPS * SHIFT_STEPS + 1)]
 OVERVIEW_H, FLAGS_H, STATUS_H, HINTS_H = 40, 24, 42, 32
 
 
@@ -670,17 +666,16 @@ class Window(QWidget):
             self._pictures[channel] = (key, cover, {})
         _, cover, images = self._pictures[channel]
         if colour.rgb() not in images:
-            # `cover` holds numbers, not colours. Tell Qt which colour each one
+            # `cover` holds numbers from 0 to 255. Tell Qt which colour each one
             # stands for (the same, more or less see-through).
             image = QImage(cover.data, width, height, width, QImage.Format.Format_Indexed8)
-            solid = colour.rgb() & 0xFFFFFF
-            image.setColorTable([solid | alpha for alpha in ALPHAS])
+            image.setColorTable([colour.rgb() & 0xFFFFFF | alpha << 24 for alpha in range(256)])
             images[colour.rgb()] = image.convertToFormat(
                 QImage.Format.Format_ARGB32_Premultiplied)
         return images[colour.rgb()]
 
     def _cover(self, channel, left, span, width, height, ratio) -> np.ndarray:
-        """How much of each pixel the waveform covers: a number for ALPHAS.
+        """How much of each pixel the waveform covers, from 0 to 255.
 
         Heights are counted in steps, as small whole numbers: 4 times faster
         than decimal ones, and this runs for every picture while scrolling.
@@ -690,7 +685,7 @@ class Window(QWidget):
         # two pixels: hopping from pixel to pixel instead would look like shaking.
         step = span / width
         first = int(left / step)
-        shift = round((left / step - first) * SHIFT_STEPS) if step >= 1 else 0
+        shift = round((left / step - first) * COVER_STEPS) if step >= 1 else 0
         if shift:
             low, high = self.recording.columns(first * step, span + step, width + 1)
         else:
@@ -707,20 +702,15 @@ class Window(QWidget):
         top = (middle - np.clip(high, -1, 1) * half - thick) * COVER_STEPS
         bottom = (middle - np.clip(low, -1, 1) * half + thick) * COVER_STEPS
         top, bottom = top.astype(np.int16), bottom.astype(np.int16)
-        # Only the rows that the waveform reaches: the others stay empty.
-        y0 = max(0, int(top.min()) // COVER_STEPS)
-        y1 = min(height, int(bottom.max()) // COVER_STEPS + 1)
-        rows = (np.arange(y0, y1, dtype=np.int16) * COVER_STEPS)[:, None]
+        rows = (np.arange(height, dtype=np.int16) * COVER_STEPS)[:, None]
         cover = np.minimum(rows + COVER_STEPS, bottom)
         cover -= np.maximum(rows, top)
-        cover = np.maximum(cover, 0, out=cover).astype(np.uint8)  # small numbers: faster
+        cover = np.maximum(cover, 0, out=cover)
         if shift:
-            cover = cover[:, :-1] * np.uint8(SHIFT_STEPS - shift) + cover[:, 1:] * np.uint8(shift)
+            cover = cover[:, :-1] * (COVER_STEPS - shift) + cover[:, 1:] * shift
         else:
-            cover *= np.uint8(SHIFT_STEPS)
-        picture = np.zeros((height, width), np.uint8)
-        picture[y0:y1] = cover
-        return picture
+            cover *= COVER_STEPS
+        return np.minimum(cover, 255, out=cover).astype(np.uint8)
 
     def _draw_markers(self, painter: QPainter, waves: QRectF) -> None:
         markers = [("start", "Start", self._shown("start")), ("end", "End", self._shown("end"))]
